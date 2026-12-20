@@ -353,7 +353,7 @@ const FORWARD = ['PageDown', 'ArrowDown', 'ArrowRight', ' ', 'Enter', 'MediaTrac
 const BACKWARD = ['PageUp', 'ArrowUp', 'ArrowLeft', 'MediaTrackPrevious'];
 
 function renderSong(id, params) {
-  const s = byId(id);
+  let s = byId(id);
   if (!s) return go('#/');
   P.recents = [id, ...P.recents.filter(x => x !== id)].slice(0, 30); save();
 
@@ -375,6 +375,8 @@ function renderSong(id, params) {
     ${sl ? `<button class="icon-btn" id="prevSong" ${idx <= 0 ? 'disabled' : ''} title="Morceau précédent">⏮</button>
       <span>${idx + 1}/${ids.length}</span>
       <button class="icon-btn" id="nextSong" ${idx >= ids.length - 1 ? 'disabled' : ''} title="Morceau suivant">⏭</button>` : ''}
+    <button class="icon-btn" id="listenBtn" title="Écouter le morceau">🎧</button>
+    <button class="icon-btn" id="recBtn" title="Enregistrements">🎙</button>
     <button class="icon-btn" id="favBtn" title="Favori" style="color:var(--gold)">${P.favorites.includes(id) ? '★' : '☆'}</button>
     <div class="menu-wrap"><button class="icon-btn" data-menu="songMenu">⋮</button>
       <div class="menu" id="songMenu">
@@ -398,6 +400,7 @@ function renderSong(id, params) {
     <button class="icon-btn" id="playBtn" title="Défilement automatique">▶</button>
     <span class="speed" id="speedBox">🐢<input type="range" id="speed" min="4" max="120" step="1">🐇</span>
     <span class="sep"></span>
+    <button class="icon-btn" id="notesBtn" title="Mode notes : cliquer une ligne pour y ajouter une remarque">📝</button>
     <button class="icon-btn" id="fsBtn" title="Plein écran">⛶</button>
   </div>`;
 
@@ -417,14 +420,19 @@ function renderSong(id, params) {
       <div class="meta">${infos.join(' &nbsp;·&nbsp; ')}</div>`;
     for (const l of ChordPro.render(s.body)) {
       if (l.type === 'blank') html += '<div class="blank"></div>';
-      else if (l.type === 'comment') html += `<div class="${l.section ? 'sec-' + l.section : ''}"><span class="comment">${esc(l.text)}</span></div>`;
+      else if (l.type === 'comment') html += `<div class="ln${l.section ? ' sec-' + l.section : ''}" data-src="${l.src}"><span class="comment">${esc(l.text)}</span></div>`;
+      else if (l.type === 'note') {
+        if (l.small && html.endsWith('</div>')) // icône 📝 accrochée au bout de la ligne précédente
+          html = html.slice(0, -6) + `<span class="note small" data-note="${l.src}" title="${esc(l.text)}">📝</span></div>`;
+        else html += `<div class="note" data-note="${l.src}">📝 ${esc(l.text)}</div>`;
+      }
       else if (l.type === 'tab') html += `<div class="tabline">${esc(l.text)}</div>`;
       else {
         const sec = l.section ? ' sec-' + l.section : '';
         if (!l.hasChords || P.hideChords) {
-          if (l.plain) html += `<div class="line plain${sec}">${esc(l.plain)}</div>`;
+          if (l.plain) html += `<div class="line ln plain${sec}" data-src="${l.src}">${esc(l.plain)}</div>`;
         } else {
-          html += `<div class="line${sec}${l.units.every(u => !u.text) ? ' chordsonly' : ''}">` + l.units.map(u => {
+          html += `<div class="line ln${sec}${l.units.every(u => !u.text) ? ' chordsonly' : ''}" data-src="${l.src}">` + l.units.map(u => {
             let c = '<span class="c"></span>';
             if (u.chord !== null) {
               const ch = Chord.parse(u.chord);
@@ -465,9 +473,27 @@ function renderSong(id, params) {
   };
 
   // Toucher un accord : fiche ; toucher le texte (écran tactile ou plein écran) : masque/affiche les barres
-  $('#songBody').addEventListener('click', e => {
+  let notesMode = false;
+  const editBody = fn => { s.body = fn(s.body); putSong(s); s = byId(id); draw(); };
+  $('#notesBtn').onclick = e => {
+    notesMode = !notesMode;
+    $('#songBody').classList.toggle('notes-mode', notesMode);
+    e.currentTarget.classList.toggle('active', notesMode);
+    toast(notesMode ? 'Mode notes : cliquez sur une ligne pour y ajouter une remarque' : 'Mode notes terminé');
+  };
+  $('#listenBtn').onclick = () => listenSheet(s, url => { s.listen = url; putSong(s); s = byId(id); });
+  $('#recBtn').onclick = () => recordingsSheet(s);
+  $('#songBody').addEventListener('click', async e => {
+    const n = e.target.closest('[data-note]');
+    if (n) { noteSheet(+n.dataset.note, s.body, editBody); return; }
     const c = e.target.closest('[data-ci]');
-    if (c) { chordSheet(chordObjs[+c.dataset.ci]); return; }
+    if (c && !notesMode) { chordSheet(chordObjs[+c.dataset.ci]); return; }
+    const ln = e.target.closest('.ln');
+    if (notesMode && ln) {
+      const txt = await ask('Note pour cette ligne', '', 'Ajouter');
+      if (txt) editBody(b => BodyNotes.add(b, +ln.dataset.src, txt));
+      return;
+    }
     if (document.fullscreenElement || e.pointerType === 'touch' || matchMedia('(pointer: coarse)').matches) {
       document.body.classList.toggle('hidden-bars');
     }
@@ -527,6 +553,7 @@ function renderSong(id, params) {
   document.addEventListener('visibilitychange', onVis);
 
   leaveView = () => {
+    Recorder.stop();
     setPlaying(false);
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('visibilitychange', onVis);
@@ -552,6 +579,172 @@ function addToSetlistSheet(songId) {
         DB.setlists.push(sl);
       }
       sl.songs.push(songId); save(); closeSheet(); toast(`Ajouté à « ${sl.name} »`);
+    };
+  });
+}
+
+// ======================= Notes =======================
+function noteSheet(src, body, editBody) {
+  const line = body.split('\n')[src] || '';
+  const m = /^\{\s*x_note(_small)?\s*:\s*(.*?)\s*\}$/i.exec(line.trim());
+  if (!m) return;
+  let small = !!m[1];
+  openSheet(`<h2>📝 Note</h2>
+    <div class="form" style="padding:10px 0 0"><textarea id="nTxt" style="min-height:90px;font-family:var(--font)">${esc(m[2])}</textarea>
+    <div class="row" style="flex-wrap:wrap">
+      <button class="btn" id="nUp" style="flex:none">↑ Ligne au-dessus</button>
+      <button class="btn" id="nDown" style="flex:none">↓ Ligne en dessous</button>
+      <button class="btn" id="nSmall" style="flex:none">${small ? '🔍 Afficher en entier' : '🔽 Réduire en icône'}</button>
+      <button class="btn danger" id="nDel" style="flex:none">🗑 Supprimer</button>
+    </div>
+    <div class="hint">Une note réduite n'est plus qu'une petite icône 📝 en bout de ligne : cliquez dessus pour la relire.</div>
+    <div class="row" style="justify-content:flex-end"><button class="btn primary" id="nOk" style="flex:none">Enregistrer</button></div></div>`,
+  el => {
+    const txt = () => $('#nTxt', el).value.trim();
+    $('#nOk', el).onclick = () => { closeSheet(); editBody(b => txt() ? BodyNotes.update(b, src, txt(), small) : BodyNotes.remove(b, src)); };
+    $('#nDel', el).onclick = () => { closeSheet(); editBody(b => BodyNotes.remove(b, src)); };
+    $('#nSmall', el).onclick = () => { closeSheet(); editBody(b => BodyNotes.update(b, src, txt(), !small)); };
+    const mv = dir => { closeSheet(); editBody(b => BodyNotes.move(BodyNotes.update(b, src, txt(), small), src, dir)[0]); };
+    $('#nUp', el).onclick = () => mv(-1);
+    $('#nDown', el).onclick = () => mv(1);
+  });
+}
+
+// ======================= Écouter =======================
+const SERVICES = [
+  { name: 'Spotify', icon: '🟢', url: q => 'https://open.spotify.com/search/' + encodeURIComponent(q) },
+  { name: 'Apple Music', icon: '🍎', url: q => 'https://music.apple.com/fr/search?term=' + encodeURIComponent(q) },
+  { name: 'Deezer', icon: '💜', url: q => 'https://www.deezer.com/search/' + encodeURIComponent(q) },
+  { name: 'YouTube Music', icon: '🔴', url: q => 'https://music.youtube.com/search?q=' + encodeURIComponent(q) },
+  { name: 'YouTube', icon: '▶️', url: q => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q) },
+];
+function listenSheet(song, saveLink) {
+  const q = [song.title, song.artist].filter(Boolean).join(' ');
+  const order = SERVICES.slice().sort((a, b) => (b.name === P.service) - (a.name === P.service));
+  openSheet(`<h2>🎧 Écouter « ${esc(song.title)} »</h2>
+    ${song.listen ? `<p><a class="btn primary" href="${esc(song.listen)}" target="_blank" rel="noopener">▶ Ouvrir le lien enregistré</a></p>` : ''}
+    <p class="hint">Recherche du morceau sur :</p>
+    <div class="sites">${order.map(sv => `<a class="site" data-sv="${esc(sv.name)}" href="${esc(sv.url(q))}" target="_blank" rel="noopener"><span>${sv.icon}</span>${esc(sv.name)}</a>`).join('')}</div>
+    <div class="form" style="padding:16px 0 0">
+      <label>Lien exact de ce morceau (facultatif) : collez le lien « Partager » de Spotify, Apple Music, Deezer…
+        <input id="lnk" value="${esc(song.listen || '')}" placeholder="https://open.spotify.com/track/…"></label>
+      <div class="row" style="justify-content:flex-end"><button class="btn" id="lnkClose" style="flex:none">Fermer</button>
+        <button class="btn primary" id="lnkSave" style="flex:none">Enregistrer le lien</button></div></div>`,
+  el => {
+    el.addEventListener('click', e => { const a = e.target.closest('[data-sv]'); if (a) { P.service = a.dataset.sv; save(); } });
+    $('#lnkClose', el).onclick = closeSheet;
+    $('#lnkSave', el).onclick = () => { saveLink($('#lnk', el).value.trim()); closeSheet(); toast('Lien enregistré'); };
+  });
+}
+
+// ======================= Enregistrements (gardés sur ce PC, dans le navigateur) =======================
+const AudioDB = {
+  _db: null,
+  open() {
+    if (!this._db) this._db = new Promise((res, rej) => {
+      const r = indexedDB.open('pupitre-audio', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('rec', { keyPath: 'id' }).createIndex('song', 'songId');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+    return this._db;
+  },
+  async req(mode, fn) {
+    const db = await this.open();
+    return new Promise((res, rej) => {
+      const r = fn(db.transaction('rec', mode).objectStore('rec'));
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    });
+  },
+  list: songId => AudioDB.req('readonly', st => st.index('song').getAll(songId)),
+  put: rec => AudioDB.req('readwrite', st => st.put(rec)),
+  del: id => AudioDB.req('readwrite', st => st.delete(id)),
+  get: id => AudioDB.req('readonly', st => st.get(id)),
+};
+const fmtDur = sec => { sec = Math.round(sec || 0); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); };
+const takeName = () => 'Prise du ' + new Date().toLocaleString('fr-FR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+
+const Recorder = {
+  rec: null, stream: null, chunks: [], t0: 0, timer: 0, songId: null, onSaved: null,
+  get active() { return !!this.rec; },
+  async start(songId, onSaved) {
+    if (this.rec) return;
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    } catch (e) { toast('Micro inaccessible : autorisez le micro pour ce site'); return; }
+    const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'].find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
+    this.rec = new MediaRecorder(this.stream, mime ? { mimeType: mime } : undefined);
+    this.chunks = []; this.songId = songId; this.onSaved = onSaved; this.t0 = Date.now();
+    this.rec.ondataavailable = e => { if (e.data.size) this.chunks.push(e.data); };
+    this.rec.onstop = async () => {
+      const blob = new Blob(this.chunks, { type: this.rec.mimeType || 'audio/webm' });
+      const rec = { id: 'r' + Date.now().toString(36), songId: this.songId, name: takeName(), date: Date.now(), duration: (Date.now() - this.t0) / 1000, mime: blob.type, blob };
+      this.stream.getTracks().forEach(t => t.stop());
+      this.rec = null; this.stream = null;
+      clearInterval(this.timer); $('#recBar')?.remove();
+      await AudioDB.put(rec);
+      toast('Enregistrement gardé : ' + rec.name);
+      if (this.onSaved) this.onSaved();
+    };
+    this.rec.start(1000);
+    const bar = document.createElement('div');
+    bar.id = 'recBar';
+    bar.innerHTML = '<span class="dot"></span><span id="recTime">0:00</span><button class="btn" id="recStop">■ Arrêter</button>';
+    document.body.appendChild(bar);
+    $('#recStop').onclick = () => this.stop();
+    this.timer = setInterval(() => { const t = $('#recTime'); if (t) t.textContent = fmtDur((Date.now() - this.t0) / 1000); }, 500);
+  },
+  stop() { if (this.rec && this.rec.state !== 'inactive') this.rec.stop(); },
+};
+
+async function recordingsSheet(song) {
+  const urls = [];
+  const render = async el => {
+    urls.forEach(u => URL.revokeObjectURL(u)); urls.length = 0;
+    const recs = (await AudioDB.list(song.id)).sort((a, b) => b.date - a.date);
+    $('#recList', el).innerHTML = recs.length ? recs.map(r => {
+      const u = URL.createObjectURL(r.blob); urls.push(u);
+      return `<div class="rec" data-rec="${r.id}">
+        <div class="rec-head"><b>${esc(r.name)}</b><span class="hint">${new Date(r.date).toLocaleDateString('fr-FR')}${r.duration ? ' · ' + fmtDur(r.duration) : ''}</span>
+          <span class="spacer"></span>
+          <button class="icon-btn" data-ren="${r.id}" title="Renommer">✎</button>
+          <a class="icon-btn" href="${u}" download="${esc(r.name)}.${/mp4/.test(r.mime) ? 'm4a' : /mpeg/.test(r.mime) ? 'mp3' : 'webm'}" title="Télécharger">⬇</a>
+          <button class="icon-btn" data-del="${r.id}" title="Supprimer">🗑</button></div>
+        <audio controls preload="metadata" src="${u}"></audio></div>`;
+    }).join('') : '<p class="hint">Aucun enregistrement pour ce morceau.</p>';
+  };
+  openSheet(`<h2>🎙 Enregistrements — ${esc(song.title)}</h2>
+    <div class="row" style="margin:10px 0">
+      <button class="btn primary" id="recGo" style="flex:none">● Enregistrer</button>
+      <button class="btn" id="recFile" style="flex:none">📂 Ajouter un fichier audio</button>
+      <input type="file" id="recIn" accept="audio/*" multiple hidden>
+    </div>
+    <p class="hint">Pendant l'enregistrement, la partition reste visible : une petite barre rouge permet d'arrêter.
+      Les enregistrements restent sur ce PC.</p>
+    <div id="recList"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="recClose" style="flex:none">Fermer</button></div>`,
+  el => {
+    render(el);
+    const close = () => { urls.forEach(u => URL.revokeObjectURL(u)); closeSheet(); };
+    $('#recClose', el).onclick = close;
+    $('#recGo', el).onclick = () => { close(); Recorder.start(song.id); };
+    $('#recFile', el).onclick = () => $('#recIn', el).click();
+    $('#recIn', el).onchange = async e => {
+      for (const f of e.target.files) {
+        await AudioDB.put({ id: 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), songId: song.id,
+          name: f.name.replace(/\.[^.]+$/, ''), date: Date.now(), duration: 0, mime: f.type, blob: f });
+      }
+      render(el);
+    };
+    $('#recList', el).onclick = async e => {
+      const d = e.target.closest('[data-del]'), r = e.target.closest('[data-ren]');
+      if (d) { await AudioDB.del(d.dataset.del); render(el); }
+      if (r) {
+        const rec = await AudioDB.get(r.dataset.ren);
+        const name = prompt('Nom de l\'enregistrement', rec.name);
+        if (name) { rec.name = name; await AudioDB.put(rec); render(el); }
+      }
     };
   });
 }
@@ -651,6 +844,7 @@ function renderEdit(id) {
       id: s ? s.id : '', title: $('#fTitle').value.trim() || 'Sans titre', artist: $('#fArtist').value.trim(),
       key: $('#fKey').value.trim(), tempo: $('#fTempo').value.trim(),
       tags: $('#fTags').value.split(',').map(x => x.trim()).filter(Boolean), icon, body: $('#fBody').value,
+      listen: s ? s.listen : '',
     });
     location.replace('#/song/' + encodeURIComponent(nid));
   };

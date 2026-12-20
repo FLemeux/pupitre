@@ -214,3 +214,27 @@ a { color: var(--accent); }
 @media (max-width: 600px) { .song { padding: 14px 14px 45vh; } .tr-label { min-width: 70px; } }
 @media print { .topbar, .bottombar, .fab, .alpha { display: none !important; } .song { padding: 0; } }
 .chordsonly .w { min-height: 0; }
+
+/* ---------- notes, mode notes, enregistreur ---------- */
+.note {
+  margin: 2px 0 8px; padding: 4px 10px; border-radius: 8px; display: inline-block; max-width: 100%;
+  background: #fff3c4; color: #5c4400; font-size: .78em; font-style: italic; cursor: pointer;
+}
+[data-theme="dark"] .note { background: #3b3220; color: #f3d48a; }
+.note.small { display: inline-block; margin: 0 0 0 .6em; padding: 1px 6px; font-style: normal; vertical-align: bottom; font-size: .7em; }
+.notes-mode .ln { cursor: copy; border-radius: 6px; }
+.notes-mode .ln:hover { background: var(--surface2); box-shadow: inset 3px 0 0 var(--gold); }
+.icon-btn.active { background: var(--gold); color: #1c1b19; }
+#recBar {
+  position: fixed; left: 50%; bottom: 76px; transform: translateX(-50%); z-index: 40;
+  display: flex; align-items: center; gap: 12px; padding: 8px 10px 8px 16px; border-radius: 28px;
+  background: #b3261e; color: #fff; font-weight: 700; box-shadow: var(--shadow);
+}
+#recBar .btn { background: #fff; color: #b3261e; border: 0; }
+#recBar .dot { width: 12px; height: 12px; border-radius: 50%; background: #fff; animation: blink 1s infinite; }
+@keyframes blink { 50% { opacity: .2; } }
+.rec { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin: 8px 0; }
+.rec-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.rec audio { width: 100%; margin-top: 6px; }
+a.icon-btn { text-decoration: none; color: inherit; }
+@media print { .note.small, #recBar { display: none !important; } }

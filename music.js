@@ -168,8 +168,9 @@ const ChordPro = {
   render(body) {
     const out = [];
     let section = 0, inTab = false;
-    for (const raw of body.replace(/\r/g, '').split('\n')) {
-      const line = raw.replace(/\s+$/, '');
+    const rawLines = body.replace(/\r/g, '').split('\n');
+    for (let src = 0; src < rawLines.length; src++) {
+      const line = rawLines[src].replace(/\s+$/, '');
       const t = line.trim();
       const d = DIRECTIVE.exec(t);
       if (d) {
@@ -180,12 +181,13 @@ const ChordPro = {
         else if (/^(eoc|end_of_chorus|eob|end_of_bridge|eov|end_of_verse)$/.test(name)) section = 0;
         else if (name === 'sot' || name === 'start_of_tab') inTab = true;
         else if (name === 'eot' || name === 'end_of_tab') inTab = false;
-        else if (/^(c|comment|ci|comment_italic|cb|comment_box|highlight)$/.test(name)) out.push({ type: 'comment', text: value, section });
+        else if (/^(c|comment|ci|comment_italic|cb|comment_box|highlight)$/.test(name)) out.push({ type: 'comment', text: value, section, src });
+        else if (name === 'x_note' || name === 'x_note_small') out.push({ type: 'note', text: value, small: name === 'x_note_small', src });
         continue;
       }
       if (inTab) { out.push({ type: 'tab', text: line }); continue; }
       if (!t) { if (out.length && out[out.length - 1].type !== 'blank') out.push({ type: 'blank' }); continue; }
-      out.push(ChordPro.lyricLine(t, section));
+      const ll = ChordPro.lyricLine(t, section); ll.src = src; out.push(ll);
     }
     while (out.length && out[out.length - 1].type === 'blank') out.pop();
     return out;
@@ -218,6 +220,47 @@ const ChordPro = {
     };
   },
   lyricsOnly: body => body.replace(CHORD_IN_LINE, '').split('\n').filter(l => !DIRECTIVE.test(l.trim())).join(' '),
+};
+
+// ---------- Notes de l'utilisateur : {x_note: …} juste après la ligne annotée ----------
+const NOTE_RE = /^\{\s*x_note(_small)?\s*:/i;
+const BodyNotes = {
+  clean: t => t.replace(/[{}]/g, m => (m === '{' ? '(' : ')')).replace(/\s*\n\s*/g, ' ').trim(),
+  // Ligne « porteuse » : paroles, accords ou titre de partie {c: …} ; pas les balises {soc}, {eoc}…
+  isContent: l => {
+    const t = l.trim();
+    if (!t || NOTE_RE.test(t)) return false;
+    const d = DIRECTIVE.exec(t);
+    return !d || /^(c|comment|ci|comment_italic|cb|comment_box|highlight)$/i.test(d[1]);
+  },
+  add(body, src, text) {
+    const L = body.split('\n');
+    L.splice(src + 1, 0, `{x_note: ${BodyNotes.clean(text)}}`);
+    return L.join('\n');
+  },
+  update(body, src, text, small) {
+    const L = body.split('\n');
+    L[src] = `{x_note${small ? '_small' : ''}: ${BodyNotes.clean(text)}}`;
+    return L.join('\n');
+  },
+  remove(body, src) { const L = body.split('\n'); L.splice(src, 1); return L.join('\n'); },
+  /** Déplace la note d'une ligne vers le bas (+1) ou vers le haut (-1). Renvoie [corps, nouvelle position]. */
+  move(body, src, dir) {
+    const L = body.split('\n');
+    const note = L.splice(src, 1)[0];
+    let at = -1;
+    if (dir > 0) {
+      for (let k = src; k < L.length; k++) if (BodyNotes.isContent(L[k])) { at = k + 1; break; }
+    } else {
+      let a = -1;
+      for (let k = src - 1; k >= 0; k--) if (BodyNotes.isContent(L[k])) { a = k; break; }
+      for (let k = a - 1; k >= 0; k--) if (BodyNotes.isContent(L[k])) { at = k + 1; break; }
+      if (at < 0 && a >= 0) at = a;
+    }
+    if (at < 0) at = src;
+    L.splice(at, 0, note);
+    return [L.join('\n'), at];
+  },
 };
 
 // ---------- Import : accords au-dessus des paroles → ChordPro ----------
@@ -281,9 +324,9 @@ const normalizeForSearch = s => s.normalize('NFD').replace(/\p{Mn}+/gu, '').toLo
 const sortKeyOf = title => normalizeForSearch(title).trim().replace(/^(le |la |les |l'|l’|the |un |une )/, '').trim();
 
 const SongFormat = {
-  META: ['title', 't', 'artist', 'subtitle', 'st', 'key', 'tempo', 'x_tags', 'x_icon'],
+  META: ['title', 't', 'artist', 'subtitle', 'st', 'key', 'tempo', 'x_tags', 'x_icon', 'x_listen'],
   parse(id, text, fallbackTitle = '') {
-    const s = { id, title: '', artist: '', key: '', tempo: '', tags: [], icon: '' };
+    const s = { id, title: '', artist: '', key: '', tempo: '', tags: [], icon: '', listen: '' };
     const body = [];
     for (const line of text.replace(/\r/g, '').split('\n')) {
       const m = DIRECTIVE.exec(line.trim());
@@ -297,6 +340,7 @@ const SongFormat = {
         else if (name === 'tempo') s.tempo = v;
         else if (name === 'x_tags') s.tags = v.split(',').map(x => x.trim()).filter(Boolean);
         else if (name === 'x_icon') s.icon = v;
+        else if (name === 'x_listen') s.listen = v;
       } else body.push(line);
     }
     s.title = s.title || fallbackTitle || 'Sans titre';
@@ -310,6 +354,7 @@ const SongFormat = {
     if (s.tempo) out += `{tempo: ${s.tempo}}\n`;
     if (s.tags && s.tags.length) out += `{x_tags: ${s.tags.join(', ')}}\n`;
     if (s.icon) out += `{x_icon: ${s.icon}}\n`;
+    if (s.listen) out += `{x_listen: ${s.listen}}\n`;
     return out + '\n' + (s.body || '').trim() + '\n';
   },
   newId(title) {
@@ -326,4 +371,4 @@ function guessTitleArtist(s) {
   return [title, artist];
 }
 
-if (typeof module !== 'undefined') module.exports = { Notes, Chord, ChordDictionary, ChordPro, ChordImport, SongFormat, normalizeForSearch, sortKeyOf, guessTitleArtist };
+if (typeof module !== 'undefined') module.exports = { BodyNotes, Notes, Chord, ChordDictionary, ChordPro, ChordImport, SongFormat, normalizeForSearch, sortKeyOf, guessTitleArtist };
