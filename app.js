@@ -388,6 +388,8 @@ function renderSong(id, params) {
       </div></div>
   </div>
   <div class="song" id="songBody"></div>
+  <div class="bottom">
+  <div class="playerbar" id="playerBar" hidden></div>
   <div class="bottombar">
     <button class="icon-btn" id="trDown" title="Descendre d'un demi-ton">−</button>
     <span class="tr-label" id="trLabel" title="Revenir au ton d'origine"></span>
@@ -402,7 +404,7 @@ function renderSong(id, params) {
     <span class="sep"></span>
     <button class="icon-btn" id="notesBtn" title="Mode notes : cliquer une ligne pour y ajouter une remarque">📝</button>
     <button class="icon-btn" id="fsBtn" title="Plein écran">⛶</button>
-  </div>`;
+  </div></div>`;
 
   let chordObjs = [];
   const tr = () => P.tr[id] || 0;
@@ -481,7 +483,43 @@ function renderSong(id, params) {
     e.currentTarget.classList.toggle('active', notesMode);
     toast(notesMode ? 'Mode notes : cliquez sur une ligne pour y ajouter une remarque' : 'Mode notes terminé');
   };
-  $('#listenBtn').onclick = () => listenSheet(s, url => { s.listen = url; putSong(s); s = byId(id); });
+  // Lecteur intégré (Spotify, Apple Music, Deezer, YouTube) dans un bandeau en bas
+  const saveLink = (sv, url) => {
+    const others = Players.list(s).filter(l => l.sv !== sv).map(l => l.url);
+    s.listen = [...others, url].join(' | ');
+    putSong(s); s = byId(id);
+    P.service = sv; P.playerOn = true; save();
+    drawPlayer();
+  };
+  function drawPlayer() {
+    const bar = $('#playerBar');
+    $('#listenBtn').classList.toggle('active', !!P.playerOn);
+    if (!P.playerOn) { bar.hidden = true; bar.innerHTML = ''; return; }
+    bar.hidden = false;
+    const links = Players.list(s);
+    if (!links.length) {
+      bar.innerHTML = `<span class="hint">🎧 Pas encore de lecteur pour ce morceau.</span>
+        <button class="btn primary" id="pFind">🔎 Trouver le morceau</button><span class="spacer"></span>
+        <button class="icon-btn" id="pClose" title="Masquer le lecteur">✕</button>`;
+    } else {
+      const cur = links.find(l => l.sv === P.service) || links[0];
+      bar.innerHTML = `<div class="ptabs">${links.map(l =>
+        `<button class="chip ${l === cur ? 'on' : ''}" data-psv="${esc(l.sv)}" ${l.sv === 'Deezer' ? 'title="Deezer : extraits de 30 s seulement dans un lecteur intégré"' : ''}>${esc(l.sv)}</button>`).join('')}
+        <button class="chip" id="pFind" title="Ajouter ou changer de version">＋</button>
+        <a class="chip" href="${esc(cur.url)}" target="_blank" rel="noopener" title="Ouvrir dans ${esc(cur.sv)}">↗</a></div>
+        <iframe src="${esc(cur.embed)}" style="height:${cur.h}px${cur.w ? ';max-width:' + cur.w + 'px' : ''}"
+          allow="autoplay; encrypted-media; clipboard-write; fullscreen; picture-in-picture"></iframe>
+        <button class="icon-btn" id="pClose" title="Masquer le lecteur">✕</button>`;
+      $$('[data-psv]', bar).forEach(b => b.onclick = () => { P.service = b.dataset.psv; save(); drawPlayer(); });
+    }
+    $('#pFind', bar).onclick = () => findTrackSheet(s, saveLink);
+    $('#pClose', bar).onclick = () => { P.playerOn = false; save(); drawPlayer(); };
+  }
+  $('#listenBtn').onclick = () => {
+    P.playerOn = !P.playerOn; save(); drawPlayer();
+    if (P.playerOn && !Players.list(s).length) findTrackSheet(s, saveLink);
+  };
+  drawPlayer();
   $('#recBtn').onclick = () => recordingsSheet(s);
   $('#songBody').addEventListener('click', async e => {
     const n = e.target.closest('[data-note]');
@@ -611,29 +649,111 @@ function noteSheet(src, body, editBody) {
 }
 
 // ======================= Écouter =======================
-const SERVICES = [
-  { name: 'Spotify', icon: '🟢', url: q => 'https://open.spotify.com/search/' + encodeURIComponent(q) },
-  { name: 'Apple Music', icon: '🍎', url: q => 'https://music.apple.com/fr/search?term=' + encodeURIComponent(q) },
-  { name: 'Deezer', icon: '💜', url: q => 'https://www.deezer.com/search/' + encodeURIComponent(q) },
-  { name: 'YouTube Music', icon: '🔴', url: q => 'https://music.youtube.com/search?q=' + encodeURIComponent(q) },
-  { name: 'YouTube', icon: '▶️', url: q => 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q) },
-];
-function listenSheet(song, saveLink) {
+const Players = {
+  /** Reconnaît un lien Spotify / Apple Music / Deezer / YouTube et donne l'adresse de son lecteur intégré. */
+  detect(url) {
+    let m;
+    if ((m = /open\.spotify\.com\/(?:intl-[a-z]+\/)?(track|album|playlist)\/([A-Za-z0-9]+)/.exec(url)) || (m = /spotify:(track|album|playlist):([A-Za-z0-9]+)/.exec(url)))
+      return { sv: 'Spotify', url, embed: `https://open.spotify.com/embed/${m[1]}/${m[2]}?utm_source=generator`, h: m[1] === 'track' ? 80 : 352 };
+    if ((m = /music\.apple\.com\/([a-z]{2})\/(album|song|playlist)\/([^?#\s]+)(\?[^#\s]*)?/.exec(url))) {
+      const i = /[?&]i=(\d+)/.exec(m[4] || '');
+      return { sv: 'Apple Music', url, embed: `https://embed.music.apple.com/${m[1]}/${m[2]}/${m[3]}${i ? '?i=' + i[1] : ''}`, h: i || m[2] === 'song' ? 175 : 450 };
+    }
+    if ((m = /deezer\.com\/(?:[a-z]{2}\/)?(track|album|playlist)\/(\d+)/.exec(url)))
+      return { sv: 'Deezer', url, embed: `https://widget.deezer.com/widget/auto/${m[1]}/${m[2]}`, h: m[1] === 'track' ? 150 : 300 };
+    if ((m = /(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/)([A-Za-z0-9_-]{11})/.exec(url)))
+      return { sv: 'YouTube', url, embed: `https://www.youtube.com/embed/${m[1]}`, h: 158, w: 280 };
+    return null;
+  },
+  list: song => (song.listen || '').split('|').map(x => x.trim()).filter(Boolean).map(Players.detect).filter(Boolean),
+};
+
+/** Appel JSONP (les API de recherche d'Apple et de Deezer l'acceptent, sans clé). */
+function jsonp(url) {
+  return new Promise((res, rej) => {
+    const cb = 'pupitreCb' + Math.random().toString(36).slice(2);
+    const sc = document.createElement('script');
+    const done = () => { delete window[cb]; sc.remove(); };
+    const timer = setTimeout(() => { done(); rej(new Error('pas de réponse')); }, 10000);
+    window[cb] = d => { clearTimeout(timer); done(); res(d); };
+    sc.onerror = () => { clearTimeout(timer); done(); rej(new Error('réseau')); };
+    sc.src = url + (url.includes('?') ? '&' : '?') + 'callback=' + cb;
+    document.head.appendChild(sc);
+  });
+}
+const Finders = {
+  'Apple Music': async q => (await jsonp('https://itunes.apple.com/search?entity=song&country=fr&limit=12&term=' + encodeURIComponent(q)))
+    .results.map(r => ({ title: r.trackName, artist: r.artistName, album: r.collectionName, img: r.artworkUrl60, url: (r.trackViewUrl || '').replace(/[?&]uo=\d+/, '') })),
+  'Deezer': async q => (await jsonp('https://api.deezer.com/search?output=jsonp&limit=12&q=' + encodeURIComponent(q)))
+    .data.map(r => ({ title: r.title, artist: r.artist.name, album: r.album.title, img: r.album.cover_small, url: r.link })),
+};
+
+function findTrackSheet(song, saveLink) {
   const q = [song.title, song.artist].filter(Boolean).join(' ');
-  const order = SERVICES.slice().sort((a, b) => (b.name === P.service) - (a.name === P.service));
-  openSheet(`<h2>🎧 Écouter « ${esc(song.title)} »</h2>
-    ${song.listen ? `<p><a class="btn primary" href="${esc(song.listen)}" target="_blank" rel="noopener">▶ Ouvrir le lien enregistré</a></p>` : ''}
-    <p class="hint">Recherche du morceau sur :</p>
-    <div class="sites">${order.map(sv => `<a class="site" data-sv="${esc(sv.name)}" href="${esc(sv.url(q))}" target="_blank" rel="noopener"><span>${sv.icon}</span>${esc(sv.name)}</a>`).join('')}</div>
-    <div class="form" style="padding:16px 0 0">
-      <label>Lien exact de ce morceau (facultatif) : collez le lien « Partager » de Spotify, Apple Music, Deezer…
-        <input id="lnk" value="${esc(song.listen || '')}" placeholder="https://open.spotify.com/track/…"></label>
-      <div class="row" style="justify-content:flex-end"><button class="btn" id="lnkClose" style="flex:none">Fermer</button>
-        <button class="btn primary" id="lnkSave" style="flex:none">Enregistrer le lien</button></div></div>`,
+  const order = ['Spotify', 'Apple Music', 'Deezer', 'YouTube'];
+  let tab = order.includes(P.service) ? P.service : 'Spotify';
+  openSheet(`<h2>🎧 Trouver « ${esc(song.title)} »</h2>
+    <div class="chips" id="fTabs">${order.map(o => `<button class="chip" data-ft="${o}">${o}</button>`).join('')}</div>
+    <div id="fBody" style="margin-top:12px"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="fClose" style="flex:none">Fermer</button></div>`,
   el => {
-    el.addEventListener('click', e => { const a = e.target.closest('[data-sv]'); if (a) { P.service = a.dataset.sv; save(); } });
-    $('#lnkClose', el).onclick = closeSheet;
-    $('#lnkSave', el).onclick = () => { saveLink($('#lnk', el).value.trim()); closeSheet(); toast('Lien enregistré'); };
+    $('#fClose', el).onclick = closeSheet;
+    const body = $('#fBody', el);
+    const pasteForm = (sv, searchUrl, steps) => {
+      body.innerHTML = `<ol class="hint" style="line-height:1.7;margin:0 0 10px">
+          <li><a href="${esc(searchUrl)}" target="_blank" rel="noopener">Ouvrir la recherche ${esc(sv)}</a> (nouvel onglet)</li>
+          <li>${steps}</li><li>Revenir ici et coller le lien :</li></ol>
+        <div class="row"><input class="search" id="fLink" placeholder="Collez le lien ${esc(sv)} ici" style="flex:3">
+          <button class="btn primary" id="fSave" style="flex:none">Enregistrer</button></div>
+        ${sv === 'Spotify' ? '<p class="hint">Morceau complet si vous êtes connecté à spotify.com dans ce navigateur (compte Premium), sinon extrait de 30 s.</p>' : ''}`;
+      const inp = $('#fLink', body);
+      inp.focus();
+      $('#fSave', body).onclick = () => {
+        const d = Players.detect(inp.value.trim());
+        if (!d || d.sv !== sv) { toast(`Ce n'est pas un lien ${sv} reconnu`); return; }
+        closeSheet(); saveLink(sv, inp.value.trim());
+      };
+    };
+    const autoForm = sv => {
+      body.innerHTML = `<div class="row"><input class="search" id="fQ" value="${esc(q)}" style="flex:3">
+        <button class="btn primary" id="fGo" style="flex:none">Rechercher</button></div>
+        ${sv === 'Deezer' ? '<p class="hint">Deezer n\'autorise que des extraits de 30 s dans un lecteur intégré.</p>'
+          : '<p class="hint">Morceau complet après « Se connecter » dans le lecteur (abonnement Apple Music), sinon extrait.</p>'}
+        <div class="pick-list" id="fRes"></div>
+        <div class="row" style="margin-top:10px"><input class="search" id="fLink2" placeholder="… ou collez un lien ${esc(sv)}" style="flex:3">
+          <button class="btn" id="fSave2" style="flex:none">OK</button></div>`;
+      $('#fSave2', body).onclick = () => {
+        const v = $('#fLink2', body).value.trim(), d = Players.detect(v);
+        if (!d || d.sv !== sv) { toast(`Ce n'est pas un lien ${sv} reconnu`); return; }
+        closeSheet(); saveLink(sv, v);
+      };
+      const go = async () => {
+        const res = $('#fRes', body);
+        res.innerHTML = '<p class="hint">Recherche…</p>';
+        try {
+          const items = await Finders[sv]($('#fQ', body).value.trim());
+          res.innerHTML = items.length ? items.map((r, i) => `<div data-res="${i}" style="display:flex;gap:10px;align-items:center">
+              ${r.img ? `<img src="${esc(r.img)}" width="44" height="44" style="border-radius:6px" alt="">` : ''}
+              <span><b>${esc(r.title)}</b><br><span class="hint">${esc(r.artist)} · ${esc(r.album)}</span></span></div>`).join('')
+            : '<p class="hint">Aucun résultat : essayez avec moins de mots.</p>';
+          res.onclick = e => { const d = e.target.closest('[data-res]'); if (d) { closeSheet(); saveLink(sv, items[+d.dataset.res].url); } };
+        } catch (err) { res.innerHTML = `<p class="hint">Recherche impossible (${esc(err.message)}). Vérifiez la connexion.</p>`; }
+      };
+      $('#fGo', body).onclick = go;
+      $('#fQ', body).onkeydown = e => { if (e.key === 'Enter') go(); };
+      go();
+    };
+    const show = t => {
+      tab = t;
+      $$('[data-ft]', el).forEach(b => b.classList.toggle('on', b.dataset.ft === t));
+      if (t === 'Spotify') pasteForm('Spotify', 'https://open.spotify.com/search/' + encodeURIComponent(q),
+        'Sur le bon titre : <b>⋯ › Partager › Copier le lien du titre</b>');
+      else if (t === 'YouTube') pasteForm('YouTube', 'https://www.youtube.com/results?search_query=' + encodeURIComponent(q),
+        'Ouvrir la bonne vidéo et copier son adresse (barre d\'adresse ou <b>Partager › Copier</b>)');
+      else autoForm(t);
+    };
+    $('#fTabs', el).onclick = e => { const b = e.target.closest('[data-ft]'); if (b) show(b.dataset.ft); };
+    show(tab);
   });
 }
 
