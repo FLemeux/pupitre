@@ -167,7 +167,7 @@ const ChordPro = {
   NONE: 0, CHORUS: 1, BRIDGE: 2,
   render(body) {
     const out = [];
-    let section = 0, inTab = false;
+    let section = 0, inTab = false, voice = '';
     const rawLines = body.replace(/\r/g, '').split('\n');
     for (let src = 0; src < rawLines.length; src++) {
       const line = rawLines[src].replace(/\s+$/, '');
@@ -181,13 +181,14 @@ const ChordPro = {
         else if (/^(eoc|end_of_chorus|eob|end_of_bridge|eov|end_of_verse)$/.test(name)) section = 0;
         else if (name === 'sot' || name === 'start_of_tab') inTab = true;
         else if (name === 'eot' || name === 'end_of_tab') inTab = false;
-        else if (/^(c|comment|ci|comment_italic|cb|comment_box|highlight)$/.test(name)) out.push({ type: 'comment', text: value, section, src });
+        else if (/^(c|comment|ci|comment_italic|cb|comment_box|highlight)$/.test(name)) out.push({ type: 'comment', text: value, section, src, voice });
         else if (name === 'x_note' || name === 'x_note_small') out.push({ type: 'note', text: value, small: name === 'x_note_small', src });
+        else if (name === 'x_voice') voice = value.trim();
         continue;
       }
       if (inTab) { out.push({ type: 'tab', text: line }); continue; }
       if (!t) { if (out.length && out[out.length - 1].type !== 'blank') out.push({ type: 'blank' }); continue; }
-      const ll = ChordPro.lyricLine(t, section); ll.src = src; out.push(ll);
+      const ll = ChordPro.lyricLine(t, section); ll.src = src; ll.voice = voice; out.push(ll);
     }
     while (out.length && out[out.length - 1].type === 'blank') out.pop();
     return out;
@@ -260,6 +261,81 @@ const BodyNotes = {
     if (at < 0) at = src;
     L.splice(at, 0, note);
     return [L.join('\n'), at];
+  },
+};
+
+// ---------- Qui chante : {x_voice: Nom} s'applique aux lignes suivantes, {x_voice} arrête ----------
+const VOICE_RE = /^\{\s*x_voice\s*(?::\s*(.*?))?\s*\}$/i;
+const Voices = {
+  /** Attribue la voix `voice` ('' = personne) aux lignes `targets` (numéros de ligne du texte). */
+  apply(body, targets, voice) {
+    const L = body.split('\n');
+    const vOf = [];
+    let cur = '';
+    L.forEach((l, i) => { const m = VOICE_RE.exec(l.trim()); if (m) { cur = (m[1] || '').trim(); vOf[i] = null; } else vOf[i] = cur; });
+    targets.forEach(i => { if (typeof vOf[i] === 'string') vOf[i] = voice; });
+    const out = [];
+    cur = '';
+    L.forEach((l, i) => {
+      if (vOf[i] === null) return;
+      if (BodyNotes.isContent(l) && vOf[i] !== cur) { out.push(vOf[i] ? `{x_voice: ${vOf[i]}}` : '{x_voice}'); cur = vOf[i]; }
+      out.push(l);
+    });
+    return out.join('\n');
+  },
+};
+
+// ---------- Jeu au piano : positions qui s'enchaînent sans grands sauts ----------
+const Voicing = {
+  /** Notes de la main droite (hauteurs 0..11) : au plus 4 ; on lâche la quinte puis la fondamentale (jouée à gauche). */
+  rhPcs(chord) {
+    let semis = [...new Set(ChordDictionary.tones(chord).map(t => t.semi % 12))];
+    if (semis.length > 4) semis = semis.filter(x => x !== 7);
+    if (semis.length > 4) semis = semis.filter(x => x !== 0);
+    return semis.map(x => Notes.mod12(chord.rootPc + x));
+  },
+  /** Tous les renversements serrés, note la plus grave entre Sol3 (55) et Sol4 (67). */
+  candidates(pcs) {
+    const out = [];
+    const sorted = [...pcs].sort((a, b) => a - b);
+    for (let r = 0; r < sorted.length; r++) {
+      const order = sorted.slice(r).concat(sorted.slice(0, r));
+      for (let base = 55; base <= 67; base++) {
+        if (Notes.mod12(base) !== order[0]) continue;
+        const v = [base];
+        for (let k = 1; k < order.length; k++) { let n = v[k - 1] + 1; while (Notes.mod12(n) !== order[k]) n++; v.push(n); }
+        out.push(v);
+      }
+    }
+    return out;
+  },
+  /** Déplacement total des doigts entre deux positions. */
+  cost(a, b) {
+    let c = 0;
+    for (const x of a) c += Math.min(...b.map(y => Math.abs(x - y)));
+    for (const y of b) c += Math.min(...a.map(x => Math.abs(x - y)));
+    return c;
+  },
+  /** Pour une suite d'accords : main droite au plus près de la position précédente, basse entre Mi2 et Mi3. */
+  sequence(chords) {
+    let prev = null, prevBass = null;
+    return chords.map(ch => {
+      const cands = Voicing.candidates(Voicing.rhPcs(ch));
+      let best = cands[0], bc = Infinity;
+      for (const v of cands) {
+        const c = prev ? Voicing.cost(v, prev) : Math.abs(v.reduce((a, b) => a + b, 0) / v.length - 64);
+        if (c < bc) { bc = c; best = v; }
+      }
+      prev = best;
+      const bpc = ch.hasBass ? ch.bassPc : ch.rootPc;
+      let bass = 40, bb = Infinity;
+      for (let n = 40; n <= 52; n++) if (Notes.mod12(n) === bpc) {
+        const c = prevBass === null ? Math.abs(n - 45) : Math.abs(n - prevBass);
+        if (c < bb) { bb = c; bass = n; }
+      }
+      prevBass = bass;
+      return { rh: best, lh: bass };
+    });
   },
 };
 
@@ -371,4 +447,4 @@ function guessTitleArtist(s) {
   return [title, artist];
 }
 
-if (typeof module !== 'undefined') module.exports = { BodyNotes, Notes, Chord, ChordDictionary, ChordPro, ChordImport, SongFormat, normalizeForSearch, sortKeyOf, guessTitleArtist };
+if (typeof module !== 'undefined') module.exports = { Voices, Voicing, BodyNotes, Notes, Chord, ChordDictionary, ChordPro, ChordImport, SongFormat, normalizeForSearch, sortKeyOf, guessTitleArtist };

@@ -251,3 +251,34 @@ a.icon-btn { text-decoration: none; color: inherit; }
 .hidden-bars .playerbar { border-top: 0; }
 @media (max-width: 700px) { .ptabs { flex-direction: row; flex-wrap: wrap; } .playerbar iframe { min-width: 100%; } }
 @media print { .playerbar { display: none !important; } }
+
+/* ---------- tout sur l'écran (colonnes) ---------- */
+.song.fit { max-width: none; padding: 10px 24px; column-gap: 44px; column-fill: auto; overflow: hidden; column-rule: 1px solid var(--line); }
+.song.fit .song-head { column-span: all; margin-bottom: 6px; }
+.song.fit .song-head h2 { font-size: 1.35rem; display: inline; margin-right: 12px; }
+.song.fit .song-head .artist { display: inline; font-size: 1rem; }
+.song.fit .song-head .meta { margin: 2px 0 8px; font-size: .9rem; }
+.song.fit .line, .song.fit .note, .song.fit .ln { break-inside: avoid; }
+/* ---------- accords du morceau ---------- */
+.chordlist { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px; }
+.cl {
+  border: 1px solid var(--line); background: var(--surface); border-radius: 10px; padding: 5px 6px 3px;
+  display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--chord); font-size: .85rem;
+}
+.cl:hover { box-shadow: var(--shadow); }
+.kbd.mini { width: 78px; height: 30px; margin: 0; }
+.song.fit .chordlist { margin-bottom: 6px; }
+/* ---------- qui chante ---------- */
+.v { border-left: 4px solid var(--vc); background: color-mix(in srgb, var(--vc) 9%, transparent); padding-left: 9px; border-radius: 0 6px 6px 0; }
+.legend { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
+.vchip { border-left: 4px solid var(--vc); background: color-mix(in srgb, var(--vc) 14%, transparent); padding: 2px 10px; border-radius: 0 10px 10px 0; font-size: .85rem; font-weight: 600; }
+.voicebar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--line); }
+.chip.vsel { border-left: 5px solid var(--vc); }
+.chip.vsel.on { background: var(--vc); border-color: var(--vc); color: #fff; }
+.voice-mode .ln { cursor: crosshair; border-radius: 6px; }
+.voice-mode .ln:hover { outline: 2px dashed var(--gold); }
+.ideas { padding-left: 20px; line-height: 1.6; }
+.sheet h3 { margin: 18px 0 6px; font-size: 1.05rem; }
+@media print { .voicebar { display: none !important; } .v { background: none; } }
+.line.v, .ln.v { margin: 0; padding-top: 2px; padding-bottom: 2px; border-radius: 0; }
+.v:not(.v + .v) { border-top-right-radius: 8px; }

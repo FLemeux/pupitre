@@ -389,6 +389,7 @@ function renderSong(id, params) {
   </div>
   <div class="song" id="songBody"></div>
   <div class="bottom">
+  <div class="voicebar" id="voiceBar" hidden></div>
   <div class="playerbar" id="playerBar" hidden></div>
   <div class="bottombar">
     <button class="icon-btn" id="trDown" title="Descendre d'un demi-ton">−</button>
@@ -403,11 +404,16 @@ function renderSong(id, params) {
     <span class="speed" id="speedBox">🐢<input type="range" id="speed" min="4" max="120" step="1">🐇</span>
     <span class="sep"></span>
     <button class="icon-btn" id="notesBtn" title="Mode notes : cliquer une ligne pour y ajouter une remarque">📝</button>
+    <button class="icon-btn" id="voiceBtn" title="Qui chante : colorier des lignes ou des parties">🎤</button>
+    <button class="icon-btn" id="chordListBtn" title="Afficher / masquer les accords du morceau">🎹</button>
+    <button class="icon-btn" id="layoutBtn" title="Tout le morceau sur l'écran (colonnes, taille automatique)">▥</button>
     <button class="icon-btn" id="fsBtn" title="Plein écran">⛶</button>
   </div></div>`;
 
-  let chordObjs = [];
+  let chordObjs = [], lastLines = [], suggest = {}, uniqChords = {};
   const tr = () => P.tr[id] || 0;
+  // couleur de chanteur : attribut à glisser dans class="…"
+  const vAttr = v => v ? ` v" title="${esc(v)}" style="--vc:${voiceColor(v)}` : '';
   function draw() {
     chordObjs = [];
     const t = tr(), mode = P.accMode;
@@ -418,11 +424,26 @@ function renderSong(id, params) {
     const infos = [];
     if (s.key || t) infos.push('Tonalité : ' + (key ? (t ? `${key.display()} → ${key.transpose(t, mode).display()} (${sign})` : key.display()) : s.key));
     if (s.tempo) infos.push('Tempo : ' + esc(s.tempo));
-    let html = `<h2>${esc(s.title)}</h2>${s.artist ? `<div class="artist">${esc(s.artist)}</div>` : ''}
-      <div class="meta">${infos.join(' &nbsp;·&nbsp; ')}</div>`;
-    for (const l of ChordPro.render(s.body)) {
+    const lines = ChordPro.render(s.body);
+    lastLines = lines;
+
+    // Accords dans l'ordre du morceau + positions des deux mains qui s'enchaînent
+    const seq = [];
+    lines.forEach(l => { if (l.type === 'lyric') l.units.forEach(u => { const ch = u.chord !== null && Chord.parse(u.chord); if (ch) seq.push(ch.transpose(t, mode)); }); });
+    const vs = Voicing.sequence(seq);
+    suggest = {}; uniqChords = {};
+    seq.forEach((ch, i) => { const k = ch.display(); if (!suggest[k]) { suggest[k] = vs[i]; uniqChords[k] = ch; } });
+    const voicesUsed = [...new Set(lines.map(l => l.voice).filter(Boolean))];
+
+    let html = `<div class="song-head"><h2>${esc(s.title)}</h2>${s.artist ? `<div class="artist">${esc(s.artist)}</div>` : ''}
+      <div class="meta">${infos.join(' &nbsp;·&nbsp; ')}</div>
+      ${voicesUsed.length ? `<div class="legend">${voicesUsed.map(v => `<span class="vchip" style="--vc:${voiceColor(v)}">${esc(v)}</span>`).join('')}</div>` : ''}
+      ${P.chordList !== false && seq.length ? `<div class="chordlist">${Object.keys(uniqChords).map(k =>
+        `<button class="cl" data-cl="${esc(k)}" title="Accord ${esc(k)}">${keyboardSvg([], suggest[k].rh, chordNames(uniqChords[k]), true)}<b>${esc(k)}</b></button>`).join('')}</div>` : ''}
+    </div>`;
+    for (const l of lines) {
       if (l.type === 'blank') html += '<div class="blank"></div>';
-      else if (l.type === 'comment') html += `<div class="ln${l.section ? ' sec-' + l.section : ''}" data-src="${l.src}"><span class="comment">${esc(l.text)}</span></div>`;
+      else if (l.type === 'comment') html += `<div class="ln${l.section ? ' sec-' + l.section : ''}${vAttr(l.voice)}" data-src="${l.src}"><span class="comment">${esc(l.text)}</span></div>`;
       else if (l.type === 'note') {
         if (l.small && html.endsWith('</div>')) // icône 📝 accrochée au bout de la ligne précédente
           html = html.slice(0, -6) + `<span class="note small" data-note="${l.src}" title="${esc(l.text)}">📝</span></div>`;
@@ -432,9 +453,9 @@ function renderSong(id, params) {
       else {
         const sec = l.section ? ' sec-' + l.section : '';
         if (!l.hasChords || P.hideChords) {
-          if (l.plain) html += `<div class="line ln plain${sec}" data-src="${l.src}">${esc(l.plain)}</div>`;
+          if (l.plain) html += `<div class="line ln plain${sec}${vAttr(l.voice)}" data-src="${l.src}">${esc(l.plain)}</div>`;
         } else {
-          html += `<div class="line ln${sec}${l.units.every(u => !u.text) ? ' chordsonly' : ''}" data-src="${l.src}">` + l.units.map(u => {
+          html += `<div class="line ln${sec}${l.units.every(u => !u.text) ? ' chordsonly' : ''}${vAttr(l.voice)}" data-src="${l.src}">` + l.units.map(u => {
             let c = '<span class="c"></span>';
             if (u.chord !== null) {
               const ch = Chord.parse(u.chord);
@@ -449,6 +470,31 @@ function renderSong(id, params) {
     const body = $('#songBody');
     body.innerHTML = html;
     body.style.fontSize = (19 * P.fontScale) + 'px';
+    fit();
+  }
+
+  // « Tout sur l'écran » : 2 colonnes (3 si besoin), plus grande taille de texte qui tient sans défiler
+  function fit() {
+    const b = $('#songBody');
+    if (!b) return;
+    const on = P.layout === 'fit';
+    b.classList.toggle('fit', on);
+    $('#layoutBtn').classList.toggle('active', on);
+    if (!on) { b.style.height = ''; b.style.columnCount = ''; b.style.fontSize = (19 * P.fontScale) + 'px'; return; }
+    window.scrollTo(0, 0);
+    const h = window.innerHeight - $('.topbar').offsetHeight - $('.bottom').offsetHeight;
+    b.style.height = Math.max(200, h) + 'px';
+    for (const cols of [2, 3]) {
+      b.style.columnCount = cols;
+      let lo = 9, hi = 48;
+      for (let k = 0; k < 14; k++) {
+        const mid = (lo + hi) / 2;
+        b.style.fontSize = mid + 'px';
+        if (b.scrollWidth <= b.clientWidth + 2) lo = mid; else hi = mid;
+      }
+      b.style.fontSize = lo + 'px';
+      if (lo >= 16 || cols === 3) break;
+    }
   }
   draw();
 
@@ -475,10 +521,39 @@ function renderSong(id, params) {
   };
 
   // Toucher un accord : fiche ; toucher le texte (écran tactile ou plein écran) : masque/affiche les barres
-  let notesMode = false;
+  let notesMode = false, voiceMode = false;
+  let selVoice = (P.singers || DEFAULT_SINGERS)[0];
+  $('#layoutBtn').onclick = () => { P.layout = P.layout === 'fit' ? 'normal' : 'fit'; save(); fit(); };
+  $('#chordListBtn').onclick = () => { P.chordList = P.chordList === false; save(); draw(); };
+  $('#chordListBtn').classList.toggle('active', P.chordList !== false);
+  const drawVoiceBar = () => {
+    const bar = $('#voiceBar');
+    bar.hidden = !voiceMode;
+    $('#voiceBtn').classList.toggle('active', voiceMode);
+    if (!voiceMode) { fit(); return; }
+    const singers = P.singers || DEFAULT_SINGERS;
+    bar.innerHTML = `<span class="hint">Qui chante ?</span>
+      ${singers.map(v => `<button class="chip vsel ${v === selVoice ? 'on' : ''}" data-vs="${esc(v)}" style="--vc:${voiceColor(v)}">${esc(v)}</button>`).join('')}
+      <button class="chip ${selVoice === '' ? 'on' : ''}" data-vs="">Effacer</button>
+      <button class="chip" id="vNames" title="Changer les noms">✎ Noms</button>
+      <span class="hint">puis cliquez une ligne, ou un titre de partie pour toute la partie.</span>`;
+    $$('[data-vs]', bar).forEach(b => b.onclick = () => { selVoice = b.dataset.vs; drawVoiceBar(); });
+    $('#vNames', bar).onclick = async () => {
+      const v = await ask('Noms des chanteurs, séparés par des virgules', singers.join(', '), 'OK');
+      if (v) { P.singers = v.split(',').map(x => x.trim()).filter(Boolean).slice(0, 6); save(); selVoice = P.singers[0]; drawVoiceBar(); draw(); }
+    };
+    fit();
+  };
+  $('#voiceBtn').onclick = () => {
+    voiceMode = !voiceMode;
+    if (voiceMode && notesMode) $('#notesBtn').click();
+    $('#songBody').classList.toggle('voice-mode', voiceMode);
+    drawVoiceBar();
+  };
   const editBody = fn => { s.body = fn(s.body); putSong(s); s = byId(id); draw(); };
   $('#notesBtn').onclick = e => {
     notesMode = !notesMode;
+    if (notesMode && voiceMode) $('#voiceBtn').click();
     $('#songBody').classList.toggle('notes-mode', notesMode);
     e.currentTarget.classList.toggle('active', notesMode);
     toast(notesMode ? 'Mode notes : cliquez sur une ligne pour y ajouter une remarque' : 'Mode notes terminé');
@@ -494,7 +569,7 @@ function renderSong(id, params) {
   function drawPlayer() {
     const bar = $('#playerBar');
     $('#listenBtn').classList.toggle('active', !!P.playerOn);
-    if (!P.playerOn) { bar.hidden = true; bar.innerHTML = ''; return; }
+    if (!P.playerOn) { bar.hidden = true; bar.innerHTML = ''; fit(); return; }
     bar.hidden = false;
     const links = Players.list(s);
     if (!links.length) {
@@ -514,6 +589,7 @@ function renderSong(id, params) {
     }
     $('#pFind', bar).onclick = () => findTrackSheet(s, saveLink);
     $('#pClose', bar).onclick = () => { P.playerOn = false; save(); drawPlayer(); };
+    fit();
   }
   $('#listenBtn').onclick = () => {
     P.playerOn = !P.playerOn; save(); drawPlayer();
@@ -524,8 +600,26 @@ function renderSong(id, params) {
   $('#songBody').addEventListener('click', async e => {
     const n = e.target.closest('[data-note]');
     if (n) { noteSheet(+n.dataset.note, s.body, editBody); return; }
+    const cl = e.target.closest('[data-cl]');
+    if (cl) { chordSheet(uniqChords[cl.dataset.cl], suggest[cl.dataset.cl]); return; }
     const c = e.target.closest('[data-ci]');
-    if (c && !notesMode) { chordSheet(chordObjs[+c.dataset.ci]); return; }
+    if (c && !notesMode && !voiceMode) { const ch = chordObjs[+c.dataset.ci]; chordSheet(ch, suggest[ch.display()]); return; }
+    const lnV = e.target.closest('.ln');
+    if (voiceMode && lnV) {
+      const src = +lnV.dataset.src;
+      let targets = [src];
+      if (lnV.querySelector('.comment')) { // titre de partie : toute la partie jusqu'au prochain titre ou ligne vide
+        targets = [];
+        const i0 = lastLines.findIndex(l => l.src === src);
+        for (let i = i0; i < lastLines.length; i++) {
+          const l = lastLines[i];
+          if (i > i0 && (l.type === 'blank' || l.type === 'comment')) break;
+          if (l.src !== undefined) targets.push(l.src);
+        }
+      }
+      editBody(b => Voices.apply(b, targets, selVoice));
+      return;
+    }
     const ln = e.target.closest('.ln');
     if (notesMode && ln) {
       const txt = await ask('Note pour cette ligne', '', 'Ajouter');
@@ -534,6 +628,7 @@ function renderSong(id, params) {
     }
     if (document.fullscreenElement || e.pointerType === 'touch' || matchMedia('(pointer: coarse)').matches) {
       document.body.classList.toggle('hidden-bars');
+      fit();
     }
   });
 
@@ -578,10 +673,13 @@ function renderSong(id, params) {
     if (!fwd && !back) return;
     e.preventDefault();
     if (e.repeat) return;
+    if (P.layout === 'fit') { stepSet(fwd ? 1 : -1); return; }
     if (fwd) { if (atBottom()) stepSet(1); else window.scrollBy({ top: window.innerHeight * 0.8, behavior: 'smooth' }); }
     else { if (window.scrollY <= 2) stepSet(-1); else window.scrollBy({ top: -window.innerHeight * 0.8, behavior: 'smooth' }); }
   };
   document.addEventListener('keydown', onKey);
+  const onResize = () => fit();
+  window.addEventListener('resize', onResize);
 
   // Écran toujours allumé
   let lock = null;
@@ -594,6 +692,7 @@ function renderSong(id, params) {
     Recorder.stop();
     setPlaying(false);
     document.removeEventListener('keydown', onKey);
+    window.removeEventListener('resize', onResize);
     document.removeEventListener('visibilitychange', onVis);
     document.removeEventListener('fullscreenchange', onFs);
     document.body.classList.remove('hidden-bars');
@@ -619,6 +718,25 @@ function addToSetlistSheet(songId) {
       sl.songs.push(songId); save(); closeSheet(); toast(`Ajouté à « ${sl.name} »`);
     };
   });
+}
+
+// ======================= Chanteurs =======================
+const DEFAULT_SINGERS = ['Moi', 'Partenaire', 'Ensemble'];
+const VOICE_COLORS = ['#2f6fdb', '#d6336c', '#2f9e44', '#e8590c', '#7048e8', '#0c8599'];
+function voiceColor(v) {
+  const i = (P.singers || DEFAULT_SINGERS).indexOf(v);
+  return VOICE_COLORS[(i >= 0 ? i : hash(v) + 3) % VOICE_COLORS.length];
+}
+
+/** Nom de chaque hauteur (0..11) de l'accord ; les doubles altérations sont simplifiées pour le clavier. */
+function chordNames(chord) {
+  const fr = P.frenchNotes, names = {};
+  ChordDictionary.tones(chord).forEach(t => {
+    const pc = Notes.mod12(chord.rootPc + t.semi);
+    names[pc] = Math.abs(t.acc) === 2 ? Notes.name(...Notes.spell(pc, P.accMode), fr) : t.name(fr);
+  });
+  if (chord.hasBass) names[chord.bassPc] = Notes.name(chord.bassLetter, chord.bassAcc, fr);
+  return names;
 }
 
 // ======================= Notes =======================
@@ -870,7 +988,7 @@ async function recordingsSheet(song) {
 }
 
 // ======================= Fiche d'accord =======================
-function keyboardSvg(lh, rh, names) {
+function keyboardSvg(lh, rh, names, mini = false) {
   const all = lh.concat(rh);
   const start = Math.floor(Math.min(...all) / 12) * 12, end = (Math.floor(Math.max(...all) / 12) + 1) * 12;
   const isBlack = m => [1, 3, 6, 8, 10].includes(Notes.mod12(m));
@@ -878,10 +996,10 @@ function keyboardSvg(lh, rh, names) {
   for (let m = start; m < end; m++) if (!isBlack(m)) whites.push(m);
   const W = 40, H = 160, BW = 25, BH = 98;
   const fill = (m, def) => rh.includes(m) ? 'var(--chord)' : lh.includes(m) ? '#5a7bd8' : def;
-  let svg = `<svg class="kbd" viewBox="0 0 ${whites.length * W} ${H}" preserveAspectRatio="none">`;
+  let svg = `<svg class="kbd${mini ? ' mini' : ''}" viewBox="0 0 ${whites.length * W} ${H}" preserveAspectRatio="none">`;
   whites.forEach((m, i) => {
     svg += `<rect x="${i * W}" y="0" width="${W}" height="${H}" fill="${fill(m, '#fff')}" stroke="#555" stroke-width="1.2"/>`;
-    if (rh.includes(m) || lh.includes(m)) svg += `<text x="${i * W + W / 2}" y="${H - 12}" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
+    if (!mini && (rh.includes(m) || lh.includes(m))) svg += `<text x="${i * W + W / 2}" y="${H - 12}" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
   });
   for (let m = start; m < end; m++) {
     if (!isBlack(m)) continue;
@@ -889,18 +1007,33 @@ function keyboardSvg(lh, rh, names) {
     if (i < 0) continue;
     const x = (i + 1) * W - BW / 2;
     svg += `<rect x="${x}" y="0" width="${BW}" height="${BH}" rx="2" fill="${fill(m, '#1e1e1e')}"/>`;
-    if (rh.includes(m) || lh.includes(m)) svg += `<text x="${x + BW / 2}" y="${BH - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
+    if (!mini && (rh.includes(m) || lh.includes(m))) svg += `<text x="${x + BW / 2}" y="${BH - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
   }
   return svg + '</svg>';
 }
 
-function chordSheet(chord) {
+function chordSheet(chord, sugg) {
   const fr = P.frenchNotes;
   const info = ChordDictionary.info(chord.quality);
   const tones = ChordDictionary.tones(chord);
-  const names = {};
-  tones.forEach(t => { names[Notes.mod12(chord.rootPc + t.semi)] = t.name(fr); });
-  if (chord.hasBass) names[chord.bassPc] = Notes.name(chord.bassLetter, chord.bassAcc, fr);
+  const names = chordNames(chord);
+  const nm = pc => names[Notes.mod12(pc)] || Notes.name(...Notes.spell(pc, P.accMode), fr);
+  let ideas = '';
+  if (sugg) {
+    const b = nm(sugg.lh), fifth = nm(sugg.lh + 7);
+    const th = tones.find(t => /^b?3$/.test(t.degree)) || tones[1] || tones[0];
+    const third = nm(chord.rootPc + th.semi);
+    const rhs = sugg.rh.map(nm), rhTxt = rhs.join('-');
+    ideas = `<h3>🎹 Dans ce morceau</h3><div id="sugKbd"></div>
+      <p class="hint">Position choisie pour passer d'un accord à l'autre sans grands sauts : main gauche ${esc(b)},
+        main droite ${esc(rhs.join(' – '))}.</p>
+      <h3>Idées de jeu</h3><ul class="ideas">
+        <li><b>Plaqué (ballade)</b> : MG ${esc(b)} tenu · MD ${esc(rhTxt)} sur les temps 1 et 3.</li>
+        <li><b>Basse alternée (pop, chanson)</b> : MG ${esc(b)} – ${esc(fifth)} – ${esc(b)} – ${esc(fifth)} · MD ${esc(rhTxt)} sur 2 et 4.</li>
+        <li><b>Arpège main gauche</b> : MG ${esc(b)} – ${esc(fifth)} – ${esc(b)} (octave) – ${esc(third)} · MD mélodie ou accord tenu.</li>
+        <li><b>Arpège main droite</b> : MG ${esc(b)} en ronde · MD ${esc(rhs.join(' – '))} en montant puis en redescendant.</li>
+      </ul>`;
+  }
   const rhPcs = [...new Set(tones.map(t => t.semi % 12))].sort((a, b) => a - b);
   const lhPc = chord.hasBass ? chord.bassPc : chord.rootPc;
   let inversion = 0;
@@ -922,9 +1055,11 @@ function chordSheet(chord) {
     <div class="row" style="align-items:center"><button class="btn" id="invBtn" style="flex:none"></button>
       <span class="hint" id="hands"></span></div>
     <p>${esc(info.explanation)}</p>${bassTxt ? `<p>${esc(bassTxt)}</p>` : ''}
+    ${ideas}
     <div class="row" style="justify-content:flex-end"><button class="btn primary" id="shClose" style="flex:none">Fermer</button></div>`,
   el => {
     draw(el);
+    if (sugg) $('#sugKbd', el).innerHTML = keyboardSvg([sugg.lh], sugg.rh, names);
     $('#invBtn', el).onclick = () => { inversion = (inversion + 1) % rhPcs.length; draw(el); };
     $('#shClose', el).onclick = closeSheet;
   });
