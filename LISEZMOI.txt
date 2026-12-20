@@ -1,0 +1,25 @@
+PUPITRE — version PC (appli web installable)
+=============================================
+
+Mise en ligne (une seule fois), comme pour l'appli d'exos :
+1. Sur github.com, créer un dépôt « pupitre » (public).
+2. Y déposer tous les fichiers de ce dossier (index.html, app.js, music.js, style.css,
+   sw.js, manifest.webmanifest, jszip.min.js et le dossier icons).
+3. Settings › Pages › Source : « Deploy from a branch », branche main, dossier / (root).
+4. Quelques minutes plus tard : https://flemeux.github.io/pupitre/
+
+Installation sur le PC :
+- Ouvrir l'adresse dans Edge ou Chrome, puis l'icône « Installer l'application »
+  dans la barre d'adresse (ou menu ⋯ › Applications › Installer).
+- Pupitre apparaît dans le menu Démarrer, s'ouvre dans sa propre fenêtre et marche hors ligne.
+
+Bibliothèque :
+- Les morceaux sont enregistrés dans le navigateur du PC (pas en ligne).
+- Pour passer du téléphone au PC : dans l'appli Android, ⋮ › Sauvegarder la bibliothèque (.zip),
+  puis sur le PC, ⋮ › Importer des fichiers / restaurer. Et inversement.
+- Pensez à faire une sauvegarde .zip de temps en temps.
+
+Import depuis les sites : faire glisser le bouton « → Pupitre » (écran Ajouter › Depuis un site)
+dans la barre de favoris, puis cliquer dessus sur la page d'un morceau.
+
+Mise à jour : remplacer les fichiers sur GitHub ; l'appli se met à jour à l'ouverture suivante.

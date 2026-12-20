@@ -1,0 +1,863 @@
+// Pupitre — version PC (appli web installable).
+// Même format de bibliothèque que l'appli Android : sauvegarde .zip (songs/*.cho + setlists.json).
+'use strict';
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const app = $('#app');
+
+// ======================= Stockage =======================
+const KEY = 'pupitre.v1';
+let DB;
+try { DB = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) { DB = {}; }
+DB.songs = DB.songs || {};          // id → texte ChordPro
+DB.setlists = DB.setlists || [];    // [{id, name, songs: [ids]}]
+DB.sites = DB.sites || [];          // sites ajoutés
+const P = DB.prefs = Object.assign({
+  theme: 0, frenchNotes: true, accMode: 0, fontScale: 1, hideChords: false, grid: false,
+  favorites: [], recents: [], tr: {}, speed: {},
+}, DB.prefs || {});
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(DB)); }
+  catch (e) { toast('Enregistrement impossible : ' + e.message); }
+}
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
+
+let SONGS = [];
+function rebuild() {
+  SONGS = Object.entries(DB.songs).map(([id, text]) => {
+    const s = SongFormat.parse(id, text);
+    s.sortKey = sortKeyOf(s.title);
+    s.searchText = normalizeForSearch([s.title, s.artist, s.tags.join(' '), ChordPro.lyricsOnly(s.body)].join(' '));
+    const c = (s.sortKey[0] || '#').toUpperCase();
+    s.letter = c >= 'A' && c <= 'Z' ? c : '#';
+    return s;
+  }).sort((a, b) => a.sortKey.localeCompare(b.sortKey, 'fr'));
+}
+const byId = id => SONGS.find(s => s.id === id);
+
+function putSong(s) {
+  if (!s.id) s.id = SongFormat.newId(s.title);
+  DB.songs[s.id] = SongFormat.serialize(s);
+  save(); rebuild();
+  return s.id;
+}
+function deleteSong(id) {
+  delete DB.songs[id];
+  P.favorites = P.favorites.filter(x => x !== id);
+  P.recents = P.recents.filter(x => x !== id);
+  DB.setlists.forEach(sl => { sl.songs = sl.songs.filter(x => x !== id); });
+  save(); rebuild();
+}
+
+// ======================= Utilitaires d'interface =======================
+let toastTimer;
+function toast(msg) {
+  const t = $('#toast'); t.textContent = msg; t.classList.add('on');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('on'), 2600);
+}
+function applyTheme() {
+  const dark = P.theme === 2 || (P.theme === 0 && matchMedia('(prefers-color-scheme: dark)').matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
+
+const overlay = $('#overlay');
+function openSheet(html, onReady) {
+  overlay.innerHTML = `<div class="sheet" role="dialog">${html}</div>`;
+  overlay.classList.add('open');
+  if (onReady) onReady(overlay.firstElementChild);
+}
+function closeSheet() { overlay.classList.remove('open'); overlay.innerHTML = ''; }
+overlay.addEventListener('click', e => { if (e.target === overlay) closeSheet(); });
+
+function ask(title, value = '', okLabel = 'OK') {
+  return new Promise(res => {
+    openSheet(`<h2>${esc(title)}</h2><div class="form" style="padding:12px 0 0">
+      <input id="askIn" value="${esc(value)}"><div class="row" style="justify-content:flex-end">
+      <button class="btn" id="askNo" style="flex:none">Annuler</button><button class="btn primary" id="askOk" style="flex:none">${esc(okLabel)}</button></div></div>`,
+    el => {
+      const inp = $('#askIn', el); inp.focus(); inp.select();
+      const done = v => { closeSheet(); res(v); };
+      $('#askOk', el).onclick = () => done(inp.value.trim());
+      $('#askNo', el).onclick = () => done(null);
+      inp.onkeydown = e => { if (e.key === 'Enter') done(inp.value.trim()); };
+    });
+  });
+}
+function confirmBox(title, text, okLabel) {
+  return new Promise(res => {
+    openSheet(`<h2>${esc(title)}</h2><p>${esc(text)}</p><div class="row" style="justify-content:flex-end">
+      <button class="btn" id="cNo" style="flex:none">Annuler</button><button class="btn primary" id="cOk" style="flex:none">${esc(okLabel)}</button></div>`,
+    el => {
+      $('#cOk', el).onclick = () => { closeSheet(); res(true); };
+      $('#cNo', el).onclick = () => { closeSheet(); res(false); };
+    });
+  });
+}
+
+const COLORS = ['#3B5BA5', '#B7791F', '#2F855A', '#9B2C2C', '#6B46C1', '#2C7A7B', '#C05621', '#4A5568'];
+function hash(s) { let h = 0; for (const c of s) h = (h * 31 + c.codePointAt(0)) | 0; return Math.abs(h); }
+function avatar(s) {
+  if (s.icon) return `<div class="avatar emoji">${esc(s.icon)}</div>`;
+  return `<div class="avatar" style="background:${COLORS[hash(s.artist || s.title) % COLORS.length]}">${esc(s.letter)}</div>`;
+}
+
+// Menus déroulants et actions (délégation globale)
+const ACT = {};
+document.addEventListener('click', e => {
+  const m = e.target.closest('[data-menu]');
+  $$('.menu.open').forEach(x => { if (!m || x.id !== m.dataset.menu) x.classList.remove('open'); });
+  if (m) { $('#' + m.dataset.menu).classList.toggle('open'); return; }
+  const a = e.target.closest('[data-act]');
+  if (a && ACT[a.dataset.act]) ACT[a.dataset.act](a, e);
+});
+
+// ======================= Navigation =======================
+const ui = { tab: 0, query: '', filter: 0, artist: null, tag: null };
+let leaveView = null;
+function route() {
+  if (leaveView) { leaveView(); leaveView = null; }
+  closeSheet();
+  window.scrollTo(0, 0);
+  const h = location.hash.slice(1) || '/';
+  const qi = h.indexOf('?');
+  const path = qi >= 0 ? h.slice(0, qi) : h;
+  const params = new URLSearchParams(qi >= 0 ? h.slice(qi + 1) : '');
+  const parts = path.split('/').filter(Boolean).map(decodeURIComponent);
+  if (parts[0] === 'song' && parts[1]) return renderSong(parts[1], params);
+  if (parts[0] === 'edit') return renderEdit(parts[1] === 'new' ? null : parts[1]);
+  if (parts[0] === 'import') return renderImport(params);
+  if (parts[0] === 'setlist' && parts[1]) return renderSetlist(parts[1]);
+  renderLibrary();
+}
+window.addEventListener('hashchange', route);
+const go = h => { location.hash = h; };
+ACT.back = () => { if (history.length > 1) history.back(); else go('#/'); };
+
+// ======================= Bibliothèque =======================
+function renderLibrary() {
+  app.innerHTML = `
+  <div class="topbar">
+    <h1>🎹 Pupitre</h1><div class="spacer"></div>
+    <button class="icon-btn" data-act="toggleGrid" title="Liste ou icônes">${P.grid ? '☰' : '▦'}</button>
+    <div class="menu-wrap"><button class="icon-btn" data-menu="mainMenu" title="Menu">⋮</button>
+      <div class="menu" id="mainMenu">
+        <button data-act="export">💾 Sauvegarder la bibliothèque (.zip)</button>
+        <button data-act="files">📂 Importer des fichiers / restaurer une sauvegarde</button>
+        <button data-act="settings">⚙️ Réglages</button>
+      </div></div>
+  </div>
+  <div class="tabs">${['Morceaux', 'Artistes', 'Tags', 'Setlists'].map((t, i) =>
+    `<button data-tab="${i}" class="${ui.tab === i ? 'on' : ''}">${t}</button>`).join('')}</div>
+  <div id="libContent"></div>
+  <div class="fab menu-wrap"><button class="btn primary" data-menu="addMenu">＋ Ajouter</button>
+    <div class="menu" id="addMenu">
+      <button data-act="import">🌐 Depuis un site / coller paroles + accords</button>
+      <button data-act="new">✏️ Saisie manuelle</button>
+      <button data-act="files">📂 Fichiers (.cho, .txt, .zip)</button>
+      <button data-act="newSet">🎶 Nouvelle setlist</button>
+    </div></div>`;
+  $$('[data-tab]').forEach(b => b.onclick = () => { ui.tab = +b.dataset.tab; renderLibrary(); });
+  const el = $('#libContent');
+  if (ui.tab === 0) renderSongsTab(el);
+  else if (ui.tab === 1) renderGroups(el, true);
+  else if (ui.tab === 2) renderGroups(el, false);
+  else renderSetlistsTab(el);
+}
+ACT.toggleGrid = () => { P.grid = !P.grid; save(); renderLibrary(); };
+ACT.import = () => go('#/import');
+ACT.new = () => go('#/edit/new');
+ACT.newSet = async () => {
+  const name = await ask('Nouvelle setlist', '', 'Créer');
+  if (name === null) return;
+  const sl = { id: 'set-' + Date.now().toString(36), name: name || 'Nouvelle setlist', songs: [] };
+  DB.setlists.push(sl); save(); go('#/setlist/' + sl.id);
+};
+
+function renderSongsTab(el) {
+  el.innerHTML = `
+  <div class="lib-tools">
+    <input class="search" id="q" placeholder="Rechercher : titre, artiste, paroles…" value="${esc(ui.query)}" autocomplete="off">
+    <div class="chips">
+      ${['Tous', 'Favoris', 'Récents'].map((c, i) => `<button class="chip ${ui.filter === i ? 'on' : ''}" data-filter="${i}">${c}</button>`).join('')}
+      ${ui.artist !== null ? `<button class="chip on" data-act="clearArtist">${esc(ui.artist || '(sans artiste)')} ✕</button>` : ''}
+      ${ui.tag !== null ? `<button class="chip on" data-act="clearTag">#${esc(ui.tag)} ✕</button>` : ''}
+    </div>
+  </div>
+  <div class="lib-body" id="songList"></div>`;
+  $('#q').addEventListener('input', e => { ui.query = e.target.value; renderSongList(); });
+  $$('[data-filter]').forEach(b => b.onclick = () => { ui.filter = +b.dataset.filter; renderLibrary(); });
+  renderSongList();
+}
+ACT.clearArtist = () => { ui.artist = null; renderLibrary(); };
+ACT.clearTag = () => { ui.tag = null; renderLibrary(); };
+
+function filteredSongs() {
+  const words = normalizeForSearch(ui.query.trim()).split(/\s+/).filter(Boolean);
+  let base = ui.filter === 1 ? SONGS.filter(s => P.favorites.includes(s.id))
+    : ui.filter === 2 ? P.recents.map(byId).filter(Boolean) : SONGS;
+  return base.filter(s => (ui.artist === null || s.artist === ui.artist) &&
+    (ui.tag === null || s.tags.includes(ui.tag)) && words.every(w => s.searchText.includes(w)));
+}
+
+function renderSongList() {
+  const box = $('#songList');
+  $$('.alpha').forEach(x => x.remove());
+  const list = filteredSongs();
+  if (!SONGS.length) {
+    box.innerHTML = `<div class="empty"><b>Votre pupitre est vide.</b><br><br>
+      • <b>＋ Ajouter › Depuis un site</b> : ouvrez un morceau sur la Boîte à chansons, le Carnet de notes ou Ultimate Guitar, puis le bouton « → Pupitre » de votre barre de favoris.<br>
+      • <b>Coller</b> : un texte avec les accords au-dessus des paroles est converti automatiquement.<br>
+      • <b>Fichiers</b> : la sauvegarde <b>.zip</b> de l'appli Android, ou des fichiers .cho / .txt.</div>`;
+    return;
+  }
+  if (!list.length) { box.innerHTML = `<div class="empty">Aucun morceau ne correspond.</div>`; return; }
+  if (P.grid) {
+    box.innerHTML = `<div class="grid">${list.map(s => `
+      <div class="card" data-song="${esc(s.id)}">${avatar(s)}<div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>`).join('')}</div>`;
+  } else {
+    box.innerHTML = list.map((s, i) => `
+      <div class="song-row" data-song="${esc(s.id)}" id="row-${i}">${avatar(s)}
+        <div class="info"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>
+        ${P.favorites.includes(s.id) ? '<span style="color:var(--gold)">★</span>' : ''}</div>`).join('');
+    if (ui.filter !== 2 && !ui.query.trim() && list.length > 12) {
+      const first = {};
+      list.forEach((s, i) => { if (!(s.letter in first)) first[s.letter] = i; });
+      const bar = document.createElement('div');
+      bar.className = 'alpha';
+      bar.innerHTML = Object.keys(first).sort().map(l => `<button data-row="${first[l]}">${l}</button>`).join('');
+      bar.onclick = e => {
+        const b = e.target.closest('[data-row]');
+        if (b) { const r = $('#row-' + b.dataset.row); window.scrollTo({ top: r.offsetTop - 70 }); }
+      };
+      app.appendChild(bar);
+    }
+  }
+  box.onclick = e => { const r = e.target.closest('[data-song]'); if (r) go('#/song/' + encodeURIComponent(r.dataset.song)); };
+}
+
+function renderGroups(el, artists) {
+  const counts = {};
+  SONGS.forEach(s => (artists ? [s.artist] : s.tags).forEach(k => { counts[k] = (counts[k] || 0) + 1; }));
+  const keys = Object.keys(counts).sort((a, b) => normalizeForSearch(a).localeCompare(normalizeForSearch(b), 'fr'));
+  if (!keys.length) {
+    el.innerHTML = `<div class="lib-body"><div class="empty">${artists ? 'Aucun morceau pour l\'instant.'
+      : 'Aucun tag pour l\'instant : ajoutez-en en modifiant un morceau (ex. « à travailler », « avec les enfants »).'}</div></div>`;
+    return;
+  }
+  el.innerHTML = `<div class="lib-body" style="padding-top:10px">${keys.map(k => `
+    <div class="group-row" data-key="${esc(k)}"><span>${artists ? esc(k || '(sans artiste)') : '#' + esc(k)}</span><span>${counts[k]}</span></div>`).join('')}</div>`;
+  $$('[data-key]', el).forEach(r => r.onclick = () => {
+    ui.query = ''; ui.filter = 0;
+    if (artists) { ui.artist = r.dataset.key; ui.tag = null; } else { ui.tag = r.dataset.key; ui.artist = null; }
+    ui.tab = 0; renderLibrary();
+  });
+}
+
+function renderSetlistsTab(el) {
+  el.innerHTML = `<div class="lib-body" style="padding-top:14px">
+    <button class="btn" data-act="newSet">＋ Nouvelle setlist</button>
+    <div style="margin-top:10px">${DB.setlists.map(sl => `
+      <div class="group-row" data-set="${esc(sl.id)}"><span>🎶 ${esc(sl.name)}</span><span>${sl.songs.length} morceau(x)</span></div>`).join('')}</div></div>`;
+  $$('[data-set]', el).forEach(r => r.onclick = () => go('#/setlist/' + encodeURIComponent(r.dataset.set)));
+}
+
+ACT.settings = () => {
+  const radio = (name, opts, val) => `<div class="radio-row">${opts.map((o, i) =>
+    `<label><input type="radio" name="${name}" value="${i}" ${i === val ? 'checked' : ''}> ${o}</label>`).join('')}</div>`;
+  openSheet(`<h2>Réglages</h2>
+    <h4>Thème</h4>${radio('theme', ['Système', 'Clair', 'Sombre'], P.theme)}
+    <h4>Noms des notes (fiches d'accords)</h4>${radio('notes', ['Do Ré Mi', 'C D E'], P.frenchNotes ? 0 : 1)}
+    <h4>Altérations des accords transposés</h4>${radio('acc', ['Auto', '♯', '♭'], P.accMode)}
+    <div class="row" style="justify-content:flex-end"><button class="btn primary" id="sOk" style="flex:none">Fermer</button></div>`,
+  el => {
+    el.addEventListener('change', e => {
+      const v = +e.target.value;
+      if (e.target.name === 'theme') { P.theme = v; applyTheme(); }
+      if (e.target.name === 'notes') P.frenchNotes = v === 0;
+      if (e.target.name === 'acc') P.accMode = v;
+      save();
+    });
+    $('#sOk', el).onclick = closeSheet;
+  });
+};
+
+// ======================= Import / export de fichiers =======================
+ACT.files = () => $('#fileInput').click();
+$('#fileInput').addEventListener('change', async e => {
+  const files = [...e.target.files];
+  e.target.value = '';
+  let nSongs = 0, nSets = 0;
+  const decode = buf => {
+    const utf = new TextDecoder('utf-8').decode(buf);
+    return utf.includes('\uFFFD') ? new TextDecoder('windows-1252').decode(buf) : utf.replace(/^\uFEFF/, '');
+  };
+  const addText = (name, text) => {
+    const base = name.replace(/^.*\//, '').replace(/\.[^.]+$/, '');
+    let s;
+    if (/\{\s*(title|t)\s*:/.test(text)) s = SongFormat.parse('', text, base);
+    else { const [t, a] = guessTitleArtist(base); s = { title: t, artist: a, key: '', tempo: '', tags: [], icon: '', body: ChordImport.toChordPro(text) }; }
+    s.id = '';
+    putSong(s); nSongs++;
+  };
+  try {
+    for (const f of files) {
+      if (/\.zip$/i.test(f.name)) {
+        const zip = await JSZip.loadAsync(f);
+        for (const [path, entry] of Object.entries(zip.files)) {
+          if (entry.dir) continue;
+          const name = path.replace(/^.*\//, '');
+          if (name === 'setlists.json') {
+            try {
+              JSON.parse(await entry.async('string')).forEach(sl => {
+                if (!DB.setlists.some(x => x.id === sl.id)) { DB.setlists.push({ id: sl.id, name: sl.name, songs: sl.songs || [] }); nSets++; }
+              });
+            } catch (err) { /* setlists illisibles : on ignore */ }
+          } else if (/\.(cho|pro|chordpro)$/i.test(name)) {
+            // On garde l'identifiant d'origine pour que les setlists retrouvent leurs morceaux.
+            const id = name.replace(/\.[^.]+$/, '').replace(/[^A-Za-z0-9_-]/g, '-');
+            DB.songs[id] = SongFormat.serialize(SongFormat.parse(id, decode(await entry.async('uint8array')), id));
+            nSongs++;
+          }
+        }
+        save(); rebuild();
+      } else {
+        addText(f.name, decode(new Uint8Array(await f.arrayBuffer())));
+      }
+    }
+    toast(`${nSongs} morceau(x) importé(s)` + (nSets ? `, ${nSets} setlist(s)` : ''));
+    route();
+  } catch (err) {
+    toast('Import impossible : ' + err.message);
+  }
+});
+
+ACT.export = async () => {
+  const zip = new JSZip();
+  Object.entries(DB.songs).forEach(([id, text]) => zip.file(`songs/${id}.cho`, text));
+  zip.file('setlists.json', JSON.stringify(DB.setlists, null, 2));
+  const blob = await zip.generateAsync({ type: 'blob' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `pupitre-sauvegarde-${new Date().toISOString().slice(0, 10)}.zip`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast(`Sauvegarde : ${Object.keys(DB.songs).length} morceau(x)`);
+};
+
+// ======================= Morceau =======================
+const FORWARD = ['PageDown', 'ArrowDown', 'ArrowRight', ' ', 'Enter', 'MediaTrackNext'];
+const BACKWARD = ['PageUp', 'ArrowUp', 'ArrowLeft', 'MediaTrackPrevious'];
+
+function renderSong(id, params) {
+  const s = byId(id);
+  if (!s) return go('#/');
+  P.recents = [id, ...P.recents.filter(x => x !== id)].slice(0, 30); save();
+
+  const setId = params.get('set');
+  const sl = setId ? DB.setlists.find(x => x.id === setId) : null;
+  const ids = sl ? sl.songs.filter(byId) : [];
+  const idx = +(params.get('i') || 0);
+  const stepSet = d => {
+    const ni = idx + d;
+    if (!sl || ni < 0 || ni >= ids.length) return false;
+    location.replace(`#/song/${encodeURIComponent(ids[ni])}?set=${encodeURIComponent(sl.id)}&i=${ni}`);
+    return true;
+  };
+
+  app.innerHTML = `
+  <div class="topbar">
+    <button class="icon-btn" data-act="back" title="Retour">←</button>
+    <div class="titles"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>
+    ${sl ? `<button class="icon-btn" id="prevSong" ${idx <= 0 ? 'disabled' : ''} title="Morceau précédent">⏮</button>
+      <span>${idx + 1}/${ids.length}</span>
+      <button class="icon-btn" id="nextSong" ${idx >= ids.length - 1 ? 'disabled' : ''} title="Morceau suivant">⏭</button>` : ''}
+    <button class="icon-btn" id="favBtn" title="Favori" style="color:var(--gold)">${P.favorites.includes(id) ? '★' : '☆'}</button>
+    <div class="menu-wrap"><button class="icon-btn" data-menu="songMenu">⋮</button>
+      <div class="menu" id="songMenu">
+        <button id="mEdit">✏️ Modifier</button>
+        <button id="mSet">🎶 Ajouter à une setlist</button>
+        <button id="mChords">${P.hideChords ? '🎼 Afficher les accords' : '📝 Paroles seules'}</button>
+        <button id="mPrint">🖨️ Imprimer</button>
+        <button id="mDel">🗑️ Supprimer le morceau</button>
+      </div></div>
+  </div>
+  <div class="song" id="songBody"></div>
+  <div class="bottombar">
+    <button class="icon-btn" id="trDown" title="Descendre d'un demi-ton">−</button>
+    <span class="tr-label" id="trLabel" title="Revenir au ton d'origine"></span>
+    <button class="icon-btn" id="trUp" title="Monter d'un demi-ton">+</button>
+    <button class="icon-btn" id="accBtn" title="Dièses / bémols"></button>
+    <span class="sep"></span>
+    <button class="icon-btn" id="fontDown" title="Texte plus petit">A−</button>
+    <button class="icon-btn" id="fontUp" title="Texte plus grand">A+</button>
+    <span class="sep"></span>
+    <button class="icon-btn" id="playBtn" title="Défilement automatique">▶</button>
+    <span class="speed" id="speedBox">🐢<input type="range" id="speed" min="4" max="120" step="1">🐇</span>
+    <span class="sep"></span>
+    <button class="icon-btn" id="fsBtn" title="Plein écran">⛶</button>
+  </div>`;
+
+  let chordObjs = [];
+  const tr = () => P.tr[id] || 0;
+  function draw() {
+    chordObjs = [];
+    const t = tr(), mode = P.accMode;
+    const key = Chord.parse(s.key);
+    const sign = t > 0 ? '+' + t : t < 0 ? String(t) : '±0';
+    $('#trLabel').textContent = key ? `${key.transpose(t, mode).display()} (${sign})` : sign;
+    $('#accBtn').textContent = ['♯/♭', '♯', '♭'][mode];
+    const infos = [];
+    if (s.key || t) infos.push('Tonalité : ' + (key ? (t ? `${key.display()} → ${key.transpose(t, mode).display()} (${sign})` : key.display()) : s.key));
+    if (s.tempo) infos.push('Tempo : ' + esc(s.tempo));
+    let html = `<h2>${esc(s.title)}</h2>${s.artist ? `<div class="artist">${esc(s.artist)}</div>` : ''}
+      <div class="meta">${infos.join(' &nbsp;·&nbsp; ')}</div>`;
+    for (const l of ChordPro.render(s.body)) {
+      if (l.type === 'blank') html += '<div class="blank"></div>';
+      else if (l.type === 'comment') html += `<div class="${l.section ? 'sec-' + l.section : ''}"><span class="comment">${esc(l.text)}</span></div>`;
+      else if (l.type === 'tab') html += `<div class="tabline">${esc(l.text)}</div>`;
+      else {
+        const sec = l.section ? ' sec-' + l.section : '';
+        if (!l.hasChords || P.hideChords) {
+          if (l.plain) html += `<div class="line plain${sec}">${esc(l.plain)}</div>`;
+        } else {
+          html += `<div class="line${sec}${l.units.every(u => !u.text) ? ' chordsonly' : ''}">` + l.units.map(u => {
+            let c = '<span class="c"></span>';
+            if (u.chord !== null) {
+              const ch = Chord.parse(u.chord);
+              if (ch) { const shown = ch.transpose(t, mode); chordObjs.push(shown); c = `<span class="c" data-ci="${chordObjs.length - 1}">${esc(shown.display())}</span>`; }
+              else c = `<span class="c bad">${esc(u.chord)}</span>`;
+            }
+            return `<span class="u${u.space ? ' sp' : ''}">${c}<span class="w">${esc(u.text)}</span></span>`;
+          }).join('') + '</div>';
+        }
+      }
+    }
+    const body = $('#songBody');
+    body.innerHTML = html;
+    body.style.fontSize = (19 * P.fontScale) + 'px';
+  }
+  draw();
+
+  const setTr = n => { const m = ((n % 12) + 12) % 12; P.tr[id] = m > 6 ? m - 12 : m; save(); draw(); };
+  $('#trDown').onclick = () => setTr(tr() - 1);
+  $('#trUp').onclick = () => setTr(tr() + 1);
+  $('#trLabel').onclick = () => setTr(0);
+  $('#accBtn').onclick = () => { P.accMode = (P.accMode + 1) % 3; save(); draw(); };
+  $('#fontDown').onclick = () => { P.fontScale = Math.max(0.6, +(P.fontScale - 0.1).toFixed(2)); save(); draw(); };
+  $('#fontUp').onclick = () => { P.fontScale = Math.min(2.6, +(P.fontScale + 0.1).toFixed(2)); save(); draw(); };
+  $('#favBtn').onclick = e => {
+    P.favorites = P.favorites.includes(id) ? P.favorites.filter(x => x !== id) : [...P.favorites, id];
+    save(); e.currentTarget.textContent = P.favorites.includes(id) ? '★' : '☆';
+  };
+  if (sl) { $('#prevSong').onclick = () => stepSet(-1); $('#nextSong').onclick = () => stepSet(1); }
+  $('#mEdit').onclick = () => go('#/edit/' + encodeURIComponent(id));
+  $('#mSet').onclick = () => addToSetlistSheet(id);
+  $('#mChords').onclick = () => { P.hideChords = !P.hideChords; save(); route(); };
+  $('#mPrint').onclick = () => window.print();
+  $('#mDel').onclick = async () => {
+    if (await confirmBox(`Supprimer « ${s.title} » ?`, 'Le morceau sera retiré de la bibliothèque et des setlists.', 'Supprimer')) {
+      deleteSong(id); go('#/');
+    }
+  };
+
+  // Toucher un accord : fiche ; toucher le texte (écran tactile ou plein écran) : masque/affiche les barres
+  $('#songBody').addEventListener('click', e => {
+    const c = e.target.closest('[data-ci]');
+    if (c) { chordSheet(chordObjs[+c.dataset.ci]); return; }
+    if (document.fullscreenElement || e.pointerType === 'touch' || matchMedia('(pointer: coarse)').matches) {
+      document.body.classList.toggle('hidden-bars');
+    }
+  });
+
+  // Défilement automatique
+  let playing = false, raf = 0, last = 0, accu = 0;
+  const speed = $('#speed');
+  speed.value = P.speed[id] || 25;
+  speed.oninput = () => { P.speed[id] = +speed.value; save(); };
+  const atBottom = () => window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2;
+  function step(ts) {
+    if (!playing) return;
+    if (last) {
+      accu += (+speed.value) * (ts - last) / 1000;
+      const px = Math.floor(accu);
+      if (px >= 1) { window.scrollBy(0, px); accu -= px; }
+    }
+    last = ts;
+    if (atBottom()) { setPlaying(false); return; }
+    raf = requestAnimationFrame(step);
+  }
+  function setPlaying(on) {
+    playing = on; last = 0; accu = 0;
+    $('#playBtn').textContent = on ? '⏸' : '▶';
+    $('#speedBox').classList.toggle('on', on);
+    cancelAnimationFrame(raf);
+    if (on) raf = requestAnimationFrame(step);
+  }
+  $('#playBtn').onclick = () => setPlaying(!playing);
+
+  // Plein écran
+  $('#fsBtn').onclick = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  };
+  const onFs = () => { if (!document.fullscreenElement) document.body.classList.remove('hidden-bars'); };
+  document.addEventListener('fullscreenchange', onFs);
+
+  // Pédale tourne-pages / clavier
+  const onKey = e => {
+    if (e.target.closest('input, textarea') || overlay.classList.contains('open')) return;
+    const fwd = FORWARD.includes(e.key), back = BACKWARD.includes(e.key);
+    if (!fwd && !back) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    if (fwd) { if (atBottom()) stepSet(1); else window.scrollBy({ top: window.innerHeight * 0.8, behavior: 'smooth' }); }
+    else { if (window.scrollY <= 2) stepSet(-1); else window.scrollBy({ top: -window.innerHeight * 0.8, behavior: 'smooth' }); }
+  };
+  document.addEventListener('keydown', onKey);
+
+  // Écran toujours allumé
+  let lock = null;
+  const wake = async () => { try { if ('wakeLock' in navigator && document.visibilityState === 'visible') lock = await navigator.wakeLock.request('screen'); } catch (e) { /* refusé */ } };
+  const onVis = () => { if (document.visibilityState === 'visible') wake(); };
+  wake();
+  document.addEventListener('visibilitychange', onVis);
+
+  leaveView = () => {
+    setPlaying(false);
+    document.removeEventListener('keydown', onKey);
+    document.removeEventListener('visibilitychange', onVis);
+    document.removeEventListener('fullscreenchange', onFs);
+    document.body.classList.remove('hidden-bars');
+    if (lock) lock.release().catch(() => {});
+  };
+}
+
+function addToSetlistSheet(songId) {
+  openSheet(`<h2>Ajouter à une setlist</h2><div class="pick-list">
+    ${DB.setlists.map(sl => `<div data-set="${esc(sl.id)}">🎶 ${esc(sl.name)} (${sl.songs.length})</div>`).join('')}
+    <div data-set="" style="color:var(--accent)">＋ Nouvelle setlist…</div></div>`,
+  el => {
+    el.onclick = async e => {
+      const d = e.target.closest('[data-set]');
+      if (!d) return;
+      let sl = DB.setlists.find(x => x.id === d.dataset.set);
+      if (!sl) {
+        const name = await ask('Nouvelle setlist', '', 'Créer');
+        if (name === null) return;
+        sl = { id: 'set-' + Date.now().toString(36), name: name || 'Nouvelle setlist', songs: [] };
+        DB.setlists.push(sl);
+      }
+      sl.songs.push(songId); save(); closeSheet(); toast(`Ajouté à « ${sl.name} »`);
+    };
+  });
+}
+
+// ======================= Fiche d'accord =======================
+function keyboardSvg(lh, rh, names) {
+  const all = lh.concat(rh);
+  const start = Math.floor(Math.min(...all) / 12) * 12, end = (Math.floor(Math.max(...all) / 12) + 1) * 12;
+  const isBlack = m => [1, 3, 6, 8, 10].includes(Notes.mod12(m));
+  const whites = [];
+  for (let m = start; m < end; m++) if (!isBlack(m)) whites.push(m);
+  const W = 40, H = 160, BW = 25, BH = 98;
+  const fill = (m, def) => rh.includes(m) ? 'var(--chord)' : lh.includes(m) ? '#5a7bd8' : def;
+  let svg = `<svg class="kbd" viewBox="0 0 ${whites.length * W} ${H}" preserveAspectRatio="none">`;
+  whites.forEach((m, i) => {
+    svg += `<rect x="${i * W}" y="0" width="${W}" height="${H}" fill="${fill(m, '#fff')}" stroke="#555" stroke-width="1.2"/>`;
+    if (rh.includes(m) || lh.includes(m)) svg += `<text x="${i * W + W / 2}" y="${H - 12}" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
+  });
+  for (let m = start; m < end; m++) {
+    if (!isBlack(m)) continue;
+    const i = whites.indexOf(m - 1);
+    if (i < 0) continue;
+    const x = (i + 1) * W - BW / 2;
+    svg += `<rect x="${x}" y="0" width="${BW}" height="${BH}" rx="2" fill="${fill(m, '#1e1e1e')}"/>`;
+    if (rh.includes(m) || lh.includes(m)) svg += `<text x="${x + BW / 2}" y="${BH - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
+  }
+  return svg + '</svg>';
+}
+
+function chordSheet(chord) {
+  const fr = P.frenchNotes;
+  const info = ChordDictionary.info(chord.quality);
+  const tones = ChordDictionary.tones(chord);
+  const names = {};
+  tones.forEach(t => { names[Notes.mod12(chord.rootPc + t.semi)] = t.name(fr); });
+  if (chord.hasBass) names[chord.bassPc] = Notes.name(chord.bassLetter, chord.bassAcc, fr);
+  const rhPcs = [...new Set(tones.map(t => t.semi % 12))].sort((a, b) => a - b);
+  const lhPc = chord.hasBass ? chord.bassPc : chord.rootPc;
+  let inversion = 0;
+  const bassBox = chord.hasBass && !tones.some(t => Notes.mod12(chord.rootPc + t.semi) === chord.bassPc)
+    ? `<div><b>${esc(names[chord.bassPc])}</b><small>basse</small></div>` : '';
+  const draw = el => {
+    let rh = rhPcs.map(p => 12 + chord.rootPc + p);
+    for (let k = 0; k < inversion; k++) rh = rh.slice(1).concat(rh[0] + 12);
+    $('#kbdBox', el).innerHTML = keyboardSvg([lhPc], rh, names);
+    $('#invBtn', el).textContent = inversion === 0 ? 'Position fondamentale' : `${inversion}ᵉ renversement`;
+    $('#hands', el).textContent = `Main gauche : ${names[lhPc]}   ·   Main droite : ${rh.map(m => names[Notes.mod12(m)]).join(' – ')}`;
+  };
+  const bassTxt = ChordDictionary.bassExplanation(chord);
+  openSheet(`
+    <div style="display:flex;align-items:baseline;flex-wrap:wrap"><span class="big">${esc(chord.display())}</span>
+      <span style="font-size:1.15rem">${esc(ChordDictionary.frenchName(chord))}</span></div>
+    <div class="tones">${bassBox}${tones.map(t => `<div><b>${esc(t.name(fr))}</b><small>${esc(ChordDictionary.prettyDegree(t.degree))}</small></div>`).join('')}</div>
+    <div id="kbdBox"></div>
+    <div class="row" style="align-items:center"><button class="btn" id="invBtn" style="flex:none"></button>
+      <span class="hint" id="hands"></span></div>
+    <p>${esc(info.explanation)}</p>${bassTxt ? `<p>${esc(bassTxt)}</p>` : ''}
+    <div class="row" style="justify-content:flex-end"><button class="btn primary" id="shClose" style="flex:none">Fermer</button></div>`,
+  el => {
+    draw(el);
+    $('#invBtn', el).onclick = () => { inversion = (inversion + 1) % rhPcs.length; draw(el); };
+    $('#shClose', el).onclick = closeSheet;
+  });
+}
+
+// ======================= Édition =======================
+const ICONS = ['🎹', '🎸', '🎤', '🎻', '🥁', '❤️', '⭐', '🌊', '☀️', '🌙', '🎄', '🔥', '🍷', '👶', '🇫🇷', '🇬🇧'];
+function renderEdit(id) {
+  const s = id ? byId(id) : null;
+  if (id && !s) return go('#/');
+  const v = s || { title: '', artist: '', key: '', tempo: '', tags: [], icon: '', body: '' };
+  let icon = v.icon;
+  app.innerHTML = `
+  <div class="topbar"><button class="icon-btn" data-act="back">←</button>
+    <div class="titles"><div class="t">${s ? 'Modifier' : 'Nouveau morceau'}</div></div>
+    <button class="btn primary" id="saveBtn">✓ Enregistrer</button></div>
+  <div class="form">
+    <label>Titre<input id="fTitle" value="${esc(v.title)}"></label>
+    <label>Artiste<input id="fArtist" value="${esc(v.artist)}"></label>
+    <div class="row"><label>Tonalité (ex. Dm)<input id="fKey" value="${esc(v.key)}"></label>
+      <label>Tempo<input id="fTempo" value="${esc(v.tempo)}"></label></div>
+    <label>Tags, séparés par des virgules<input id="fTags" value="${esc(v.tags.join(', '))}"></label>
+    <label>Icône</label>
+    <div class="emoji-pick" id="icons"><button data-i="" class="${!icon ? 'on' : ''}" style="font-size:.9rem">Aucune</button>
+      ${ICONS.map(e => `<button data-i="${e}" class="${icon === e ? 'on' : ''}">${e}</button>`).join('')}</div>
+    <div class="row"><button class="btn" id="convBtn" style="flex:none">Convertir les accords au-dessus des paroles</button></div>
+    <div class="hint">Format : <code>[Am]Je marche [F]seul</code> · <code>{c: Refrain}</code> pour un titre de partie · <code>{soc}</code> … <code>{eoc}</code> autour d'un refrain.</div>
+    <label>Paroles et accords (ChordPro)<textarea id="fBody" spellcheck="false">${esc(v.body)}</textarea></label>
+  </div>`;
+  $('#icons').onclick = e => {
+    const b = e.target.closest('[data-i]'); if (!b) return;
+    icon = b.dataset.i; $$('#icons button').forEach(x => x.classList.toggle('on', x === b));
+  };
+  $('#convBtn').onclick = () => { $('#fBody').value = ChordImport.toChordPro($('#fBody').value); };
+  $('#saveBtn').onclick = () => {
+    const nid = putSong({
+      id: s ? s.id : '', title: $('#fTitle').value.trim() || 'Sans titre', artist: $('#fArtist').value.trim(),
+      key: $('#fKey').value.trim(), tempo: $('#fTempo').value.trim(),
+      tags: $('#fTags').value.split(',').map(x => x.trim()).filter(Boolean), icon, body: $('#fBody').value,
+    });
+    location.replace('#/song/' + encodeURIComponent(nid));
+  };
+}
+
+// ======================= Import (coller / depuis un site) =======================
+const DEFAULT_SITES = [
+  { name: 'La Boîte à chansons', url: 'https://www.boiteachansons.net', icon: '🎵' },
+  { name: 'Le Carnet de notes', url: 'https://lecarnetdenotes.com', icon: '📒' },
+  { name: 'Ultimate Guitar', url: 'https://www.ultimate-guitar.com', icon: '🎸' },
+  { name: 'Cifra Club', url: 'https://www.cifraclub.com', icon: '🎼' },
+  { name: 'Google', url: 'https://www.google.com', icon: '🔎' },
+];
+
+// Script lancé par le favori « → Pupitre » sur la page d'un morceau.
+// Mêmes règles que l'appli Android. Écrit sur une ligne par instruction, sans commentaires (favori).
+const EXTRACT_SRC = `(function(){
+function tc(s){s=(s||'').replace(/\\s+/g,' ').trim();if(s&&s===s.toUpperCase()&&/[A-Z]/.test(s)){s=s.toLowerCase();s=s.charAt(0).toUpperCase()+s.slice(1);}return s;}
+function fromTitle(r){var dt=(document.title||'').split(/ [-–] /);r.title=tc(dt[0]||'');r.artist=tc((dt[1]||'').split(/ [:|] /)[0]);}
+var res={title:'',artist:'',key:'',text:''};
+var sel=window.getSelection?String(window.getSelection()):'';
+var bac=document.querySelector('#divPartition');
+var carnet=document.querySelector('article.song-partition');
+var lines=[],i,e;
+if(bac&&!sel.trim()){
+fromTitle(res);
+var k=document.querySelector('.liTonalElmtSlct');res.key=k?(k.getAttribute('data-note')||k.textContent||'').trim():'';
+var walk=function(n){var out='';for(var j=0;j<n.childNodes.length;j++){var c=n.childNodes[j];if(c.nodeType===3){out+=c.nodeValue.replace(/\\n/g,' ');}else if(c.nodeType===1){if(c.classList&&c.classList.contains('a')){out+='['+(c.getAttribute('data-a')||c.getAttribute('data-aff')||c.textContent||'').trim()+']';}else if(c.tagName!=='SCRIPT'&&c.tagName!=='STYLE'){out+=walk(c);}}}return out;};
+for(i=0;i<bac.children.length;i++){e=bac.children[i];if(e.classList.contains('tab'))continue;if(e.classList.contains('pLVV')){lines.push('');continue;}lines.push(walk(e).replace(/^\\s+|\\s+$/g,''));}
+res.text=lines.join('\\n').replace(/\\n{3,}/g,'\\n\\n').trim();
+var fc=res.text.match(/\\[([A-G][#b]?)(m(?!aj))?/);if(fc&&res.key&&fc[1]===res.key&&fc[2])res.key+='m';
+}else if(carnet&&!sel.trim()){
+fromTitle(res);
+var walkC=function(n){var out='';for(var j=0;j<n.childNodes.length;j++){var c=n.childNodes[j];if(c.nodeType===3)out+=c.nodeValue;else if(c.nodeType===1){if(c.classList.contains('chord-token'))out+='['+c.textContent.trim()+']';else out+=walkC(c);}}return out;};
+for(i=0;i<carnet.children.length;i++){e=carnet.children[i];var cl=e.classList;
+if(e.querySelector('[data-toolbar-tight], [data-beginner-switch], button:not([aria-label])')&&!e.querySelector('.chord-token'))continue;
+if(cl.contains('print:hidden')||cl.contains('h-0'))continue;
+if(cl.contains('h-5')){lines.push('');continue;}
+if(cl.contains('lyric-line')){lines.push([].map.call(e.children,walkC).join(' ').replace(/\\s+/g,' ').trim());continue;}
+if(e.querySelector('.chord-token')){lines.push([].map.call(e.querySelectorAll('.chord-token'),function(t){return '['+t.textContent.trim()+']';}).join(' '));continue;}
+var t=(e.innerText||'').replace(/\\s+/g,' ').trim();if(t){if(lines.length&&lines[lines.length-1]!=='')lines.push('');lines.push('{c: '+tc(t)+'}');}}
+res.text=lines.join('\\n').replace(/\\n{3,}/g,'\\n\\n').trim();
+}else{
+var txt=sel;
+if(!txt.trim()){var pres=document.querySelectorAll('pre');var best='';for(var j=0;j<pres.length;j++){var p=pres[j].innerText||'';if(p.length>best.length)best=p;}txt=best.length>200?best:(document.body?document.body.innerText:'');}
+res.text=txt;fromTitle(res);
+var ug=(document.title||'').match(/^(.*)\\s+by\\s+(.*?)\\s*@\\s*Ultimate/i);
+if(ug){res.title=tc(ug[1].replace(/\\s*\\(ver \\d+\\)\\s*$/i,'').replace(/\\s+(UKULELE CHORDS|CHORDS|TABS?|BASS TAB|PRO|OFFICIAL)$/i,''));res.artist=tc(ug[2]);}
+}
+return JSON.stringify(res);
+})()`;
+
+function bookmarkletHref() {
+  const appUrl = location.href.split('#')[0];
+  const code = `(function(){var r=${EXTRACT_SRC.replace(/\n/g, '')};` +
+    `window.open(${JSON.stringify(appUrl)}+'#/import?d='+encodeURIComponent(r),'_blank');})();`;
+  return 'javascript:' + encodeURIComponent(code);
+}
+
+function renderImport(params) {
+  let pre = { title: '', artist: '', key: '', text: '' };
+  if (params.get('d')) { try { pre = Object.assign(pre, JSON.parse(params.get('d'))); } catch (e) { /* ignoré */ } }
+  if (/\{\s*(title|t)\s*:/.test(pre.text)) {
+    const p = SongFormat.parse('', pre.text);
+    pre = { title: pre.title || p.title, artist: pre.artist || p.artist, key: pre.key || p.key, text: p.body };
+  }
+  const sites = DEFAULT_SITES.concat(DB.sites);
+  app.innerHTML = `
+  <div class="topbar"><button class="icon-btn" data-act="back">←</button>
+    <div class="titles"><div class="t">Importer un morceau</div></div>
+    <button class="btn primary" id="saveBtn">✓ Enregistrer</button></div>
+  <div class="form">
+    ${pre.text ? '' : `
+    <div class="box"><h3>Depuis un site</h3>
+      <div class="sites">${sites.map((s, i) => `<a class="site" href="${esc(s.url)}" target="_blank" rel="noopener" ${i >= DEFAULT_SITES.length ? `data-custom="${i - DEFAULT_SITES.length}"` : ''}><span>${esc(s.icon)}</span>${esc(s.name)}</a>`).join('')}
+        <a class="site" href="#" id="addSite"><span>➕</span>Ajouter un site</a></div>
+      <p class="hint" style="margin-top:14px"><b>Import en un clic :</b> faites glisser ce bouton dans votre barre de favoris
+        (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>B</kbd> pour l'afficher) :
+        &nbsp;<a class="bookmarklet" id="bm" href="#" title="Glissez-moi dans la barre de favoris">→ Pupitre</a><br>
+        Ensuite, sur la page d'un morceau (Boîte à chansons, Carnet de notes, Ultimate Guitar…), cliquez sur ce favori :
+        le morceau s'ouvre ici, prêt à enregistrer. Sur les autres sites, sélectionnez d'abord le texte du morceau.<br>
+        Sans favori : copiez le texte du morceau sur le site et collez-le ci-dessous.</p>
+    </div>`}
+    <div class="row"><label>Titre<input id="fTitle" value="${esc(pre.title)}"></label>
+      <label>Artiste<input id="fArtist" value="${esc(pre.artist)}"></label>
+      <label style="max-width:140px">Tonalité<input id="fKey" value="${esc(pre.key)}"></label></div>
+    <div class="chips"><button class="chip ${pre.text ? '' : 'on'}" id="tabText">Texte</button>
+      <button class="chip ${pre.text ? 'on' : ''}" id="tabPrev">Aperçu</button><span class="hint" id="nChords" style="align-self:center"></span></div>
+    <textarea id="fRaw" spellcheck="false" placeholder="Collez ici un morceau : accords au-dessus des paroles, ou au format [Am]paroles. Les lignes « Refrain », « Couplet 2 »… deviennent des titres de partie.">${esc(pre.text)}</textarea>
+    <div class="preview" id="prev" hidden></div>
+  </div>`;
+  const raw = $('#fRaw'), prev = $('#prev');
+  const showPrev = on => {
+    $('#tabText').classList.toggle('on', !on); $('#tabPrev').classList.toggle('on', on);
+    raw.hidden = on; prev.hidden = !on;
+    if (on) {
+      const cp = ChordImport.toChordPro(raw.value);
+      const lines = ChordPro.render(cp);
+      const n = lines.reduce((a, l) => a + (l.units ? l.units.filter(u => u.chord !== null).length : 0), 0);
+      $('#nChords').textContent = `${n} accords reconnus`;
+      prev.innerHTML = lines.map(l => {
+        if (l.type === 'blank') return '<div class="blank"></div>';
+        if (l.type === 'comment') return `<div><span class="comment">${esc(l.text)}</span></div>`;
+        if (l.type === 'tab') return `<div class="tabline">${esc(l.text)}</div>`;
+        if (!l.hasChords) return `<div class="line plain">${esc(l.plain)}</div>`;
+        return '<div class="line">' + l.units.map(u => `<span class="u${u.space ? ' sp' : ''}"><span class="c">${esc(u.chord !== null ? (Chord.parse(u.chord)?.display() ?? u.chord) : '')}</span><span class="w">${esc(u.text)}</span></span>`).join('') + '</div>';
+      }).join('');
+    } else $('#nChords').textContent = '';
+  };
+  $('#tabText').onclick = () => showPrev(false);
+  $('#tabPrev').onclick = () => showPrev(true);
+  showPrev(!!pre.text);
+  const bm = $('#bm');
+  if (bm) {
+    bm.href = bookmarkletHref();
+    bm.onclick = e => { e.preventDefault(); toast('Faites glisser ce bouton dans la barre de favoris'); };
+    $('#addSite').onclick = async e => {
+      e.preventDefault();
+      let url = await ask('Adresse du site (ex. www.e-chords.com)', '', 'Suivant');
+      if (!url) return;
+      if (!/^https?:\/\//.test(url)) url = 'https://' + url;
+      const name = await ask('Nom du site', new URL(url).hostname.replace(/^www\./, ''), 'Ajouter');
+      if (name === null) return;
+      DB.sites.push({ name: name || url, url, icon: '🌐' }); save(); route();
+    };
+    $$('[data-custom]').forEach(a => a.oncontextmenu = async e => {
+      e.preventDefault();
+      const i = +a.dataset.custom;
+      if (await confirmBox(`Retirer « ${DB.sites[i].name} » ?`, 'Le site ne sera plus proposé.', 'Retirer')) { DB.sites.splice(i, 1); save(); route(); }
+    });
+  }
+  $('#saveBtn').onclick = () => {
+    if (!raw.value.trim()) { toast('Collez d\'abord un morceau'); return; }
+    const id = putSong({
+      id: '', title: $('#fTitle').value.trim() || 'Sans titre', artist: $('#fArtist').value.trim(),
+      key: $('#fKey').value.trim(), tempo: '', tags: [], icon: '', body: ChordImport.toChordPro(raw.value),
+    });
+    location.replace('#/song/' + encodeURIComponent(id));
+  };
+}
+
+// ======================= Setlist =======================
+function renderSetlist(setId) {
+  const sl = DB.setlists.find(x => x.id === setId);
+  if (!sl) return go('#/');
+  sl.songs = sl.songs.filter(byId);
+  app.innerHTML = `
+  <div class="topbar"><button class="icon-btn" data-act="back">←</button>
+    <div class="titles"><div class="t">🎶 ${esc(sl.name)}</div><div class="a">${sl.songs.length} morceau(x)</div></div>
+    ${sl.songs.length ? '<button class="btn primary" id="playSet">▶ Jouer</button>' : ''}
+    <div class="menu-wrap"><button class="icon-btn" data-menu="setMenu">⋮</button>
+      <div class="menu" id="setMenu"><button id="mRename">Renommer</button><button id="mDelSet">Supprimer la setlist</button></div></div>
+  </div>
+  <div class="form">
+    <div><button class="btn" id="addSongs">＋ Ajouter des morceaux</button></div>
+    ${sl.songs.length ? '' : '<div class="empty">Setlist vide. Ajoutez des morceaux ici, ou depuis un morceau : ⋮ › Ajouter à une setlist.</div>'}
+    <div>${sl.songs.map((sid, i) => {
+      const s = byId(sid);
+      return `<div class="list-item">${avatar(s)}<div class="info" data-open="${i}"><b>${i + 1}. ${esc(s.title)}</b><div class="hint">${esc(s.artist)}</div></div>
+        <button class="icon-btn" data-up="${i}" ${i === 0 ? 'disabled' : ''} title="Monter">↑</button>
+        <button class="icon-btn" data-down="${i}" ${i === sl.songs.length - 1 ? 'disabled' : ''} title="Descendre">↓</button>
+        <button class="icon-btn" data-rm="${i}" title="Retirer">✕</button></div>`;
+    }).join('')}</div>
+  </div>`;
+  const open = i => go(`#/song/${encodeURIComponent(sl.songs[i])}?set=${encodeURIComponent(sl.id)}&i=${i}`);
+  if (sl.songs.length) $('#playSet').onclick = () => open(0);
+  app.querySelector('.form').onclick = e => {
+    const t = e.target.closest('[data-open],[data-up],[data-down],[data-rm]');
+    if (!t) return;
+    const d = t.dataset;
+    if (d.open !== undefined) return open(+d.open);
+    const i = +(d.up ?? d.down ?? d.rm);
+    if (d.up !== undefined) [sl.songs[i - 1], sl.songs[i]] = [sl.songs[i], sl.songs[i - 1]];
+    else if (d.down !== undefined) [sl.songs[i + 1], sl.songs[i]] = [sl.songs[i], sl.songs[i + 1]];
+    else sl.songs.splice(i, 1);
+    save(); renderSetlist(setId);
+  };
+  $('#mRename').onclick = async () => { const n = await ask('Renommer', sl.name); if (n) { sl.name = n; save(); renderSetlist(setId); } };
+  $('#mDelSet').onclick = async () => {
+    if (await confirmBox(`Supprimer « ${sl.name} » ?`, 'Les morceaux restent dans la bibliothèque.', 'Supprimer')) {
+      DB.setlists = DB.setlists.filter(x => x.id !== sl.id); save(); go('#/');
+    }
+  };
+  $('#addSongs').onclick = () => {
+    openSheet(`<h2>Ajouter des morceaux</h2><input class="search" id="pq" placeholder="Rechercher" autocomplete="off">
+      <div class="pick-list" id="pl"></div>
+      <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn primary" id="pDone" style="flex:none">Terminé</button></div>`,
+    el => {
+      const draw = () => {
+        const w = normalizeForSearch($('#pq', el).value.trim());
+        $('#pl', el).innerHTML = SONGS.filter(s => !w || s.searchText.includes(w)).map(s =>
+          `<div data-pick="${esc(s.id)}"><b>${esc(s.title)}</b> <span class="hint">${esc(s.artist)}</span></div>`).join('');
+      };
+      draw();
+      $('#pq', el).oninput = draw;
+      $('#pl', el).onclick = e => {
+        const p = e.target.closest('[data-pick]'); if (!p) return;
+        sl.songs.push(p.dataset.pick); save(); toast(`« ${byId(p.dataset.pick).title} » ajouté`);
+      };
+      $('#pDone', el).onclick = () => { closeSheet(); renderSetlist(setId); };
+      $('#pq', el).focus();
+    });
+  };
+}
+
+// ======================= Démarrage =======================
+applyTheme();
+rebuild();
+route();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
