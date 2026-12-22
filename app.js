@@ -1186,21 +1186,60 @@ function previewHtml(lines) {
 }
 
 // ======================= Améliorer avec Claude =======================
-const CLAUDE_PROMPT = `Voici un morceau (paroles et accords) au format ChordPro : chaque accord est entre crochets, juste avant la syllabe sur laquelle il tombe, par exemple « [Am]Quand il me [F]prend dans ses bras ».
-Il a été importé d'un site de partitions et il est incomplet. Corrige-le ainsi :
-1. Accords restés en texte : s'il reste des lignes contenant seulement des noms d'accords, ou des noms d'accords mêlés aux paroles sans crochets, place-les entre crochets au bon endroit dans la ligne de paroles correspondante.
-2. Accords manquants : si un couplet, un refrain ou une autre partie n'a pas d'accords alors que la même partie en a ailleurs dans le morceau, recopie la même grille en plaçant les accords aux endroits équivalents (même nombre de syllabes, même place dans le vers).
-3. Ne change pas les paroles ni l'ordre des lignes. Garde telles quelles toutes les lignes qui commencent par une accolade {…} (titres de parties, remarques, chanteurs).
-4. N'invente pas d'accords pour une partie qui n'a aucun modèle dans le morceau : laisse-la telle quelle.
-Réponds avec le morceau corrigé complet dans un seul bloc de code, puis une courte liste de ce que tu as changé.`;
+// Claude ne recopie pas des paroles protégées : on lui demande seulement OÙ placer les accords
+// (numéro de ligne, numéro de mot), et Pupitre applique les corrections lui-même.
+const CLAUDE_PROMPT = `Voici les lignes numérotées d'un morceau que j'ai importé dans mon appli de partitions de piano. Les accords sont entre crochets juste avant le mot sur lequel ils tombent ; les lignes entre accolades {…} sont des titres de parties ou des remarques.
+L'import est incomplet. J'ai besoin que tu m'indiques uniquement où placer les accords, sans recopier les paroles :
+1. Accords restés en texte : une ligne qui ne contient que des noms d'accords sans crochets, juste au-dessus d'une ligne de paroles, doit être répartie sur cette ligne de paroles, et la ligne d'accords supprimée.
+2. Accords manquants : une partie (couplet, refrain…) sans accords alors que la même partie en a ailleurs dans le morceau reçoit la même grille, aux mêmes endroits du vers.
+3. N'invente rien pour une partie qui n'a aucun modèle dans le morceau.
 
-function claudeMessage(s) { return CLAUDE_PROMPT + '\n\n```\n' + s.body.trim() + '\n```'; }
+Réponds avec un seul bloc de code contenant une ligne par ligne à modifier, et rien d'autre dans le bloc :
+- pour une ligne de paroles : son numéro, deux-points, puis la liste COMPLÈTE de ses accords sous la forme mot=accord, où mot est le numéro du mot (1 = premier mot de la ligne, en comptant les mots séparés par des espaces, sans compter les accords entre crochets) devant lequel l'accord se place. Un numéro plus grand que le nombre de mots place l'accord en fin de ligne. Exemple : 14: 1=Am 4=F 9=C 12=G
+- pour une ligne d'accords en texte à supprimer : son numéro, deux-points, supprimer. Exemple : 13: supprimer
+Après le bloc, tu peux résumer en une ou deux phrases ce que tu as changé.`;
 
-function parseClaudeReply(txt) {
+function claudeMessage(s) {
+  const lines = s.body.trim().split('\n');
+  return CLAUDE_PROMPT + '\n\n```\n' + lines.map((l, i) => `${i + 1}: ${l}`).join('\n') + '\n```';
+}
+
+// Mots d'une ligne de paroles (les accords [..] sont retirés)
+function placeChords(line, pairs) {
+  const text = line.replace(/\[[^\]]*\]/g, '').replace(/\s+$/, '');
+  const parts = text.split(/(\s+)/);           // mots et espaces alternés
+  const lead = parts[0] === '' ? parts.splice(0, 2).join('') : '';
+  const words = parts.filter((_, i) => i % 2 === 0), seps = parts.filter((_, i) => i % 2 === 1);
+  const at = {}; let tail = '';
+  for (const [k, c] of pairs) { if (k >= 1 && k <= words.length) at[k] = (at[k] || '') + `[${c}]`; else tail += ` [${c}]`; }
+  let out = lead;
+  words.forEach((w, i) => { out += (at[i + 1] || '') + w + (seps[i] || ''); });
+  return (out + tail).trim() ? out + tail : line;
+}
+
+function parseClaudeReply(txt, body) {
   const blocks = [...txt.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map(m => m[1]);
-  let body = blocks.length ? blocks.sort((a, b) => b.length - a.length)[0] : txt;
-  if (/\{\s*(title|t)\s*:/.test(body)) body = SongFormat.parse('', body).body;
-  return ChordImport.toChordPro(body.trim());
+  const src = blocks.length ? blocks.join('\n') : txt;
+  const lines = body.trim().split('\n');
+  const del = new Set(); let n = 0;
+  for (const raw of src.split('\n')) {
+    const m = /^\s*(?:L|ligne\s*)?(\d+)\s*[:|]\s*(.*)$/i.exec(raw);
+    if (!m) continue;
+    const i = +m[1] - 1, rest = m[2].trim();
+    if (i < 0 || i >= lines.length) continue;
+    if (/^supprim/i.test(rest)) { del.add(i); n++; continue; }
+    const pairs = [...rest.matchAll(/(\d+)\s*=\s*([^\s,;]+)/g)].map(x => [+x[1], x[2]]).filter(p => Chord.parse(p[1]));
+    if (!pairs.length) continue;
+    lines[i] = placeChords(lines[i], pairs); n++;
+  }
+  if (n) return { body: lines.filter((_, i) => !del.has(i)).join('\n'), n };
+  // Ancienne forme : morceau complet recopié dans un bloc de code
+  if (blocks.length && /\[[^\]]+\]/.test(blocks[0])) {
+    let b = blocks.sort((x, y) => y.length - x.length)[0];
+    if (/\{\s*(title|t)\s*:/.test(b)) b = SongFormat.parse('', b).body;
+    return { body: ChordImport.toChordPro(b.trim()), n: -1 };
+  }
+  return { body, n: 0 };
 }
 
 function claudeSheet(s) {
@@ -1213,7 +1252,7 @@ function claudeSheet(s) {
       <li><b>Envoyer le morceau à Claude.</b> Claude s'ouvre dans un autre onglet avec le morceau et les consignes ; s'ils n'apparaissent pas, collez-les avec <kbd>Ctrl</kbd>+<kbd>V</kbd> et envoyez.
         <div style="margin-top:8px"><button class="btn primary" id="clOpen">Ouvrir Claude avec ce morceau</button>
         <button class="btn" id="clCopy">Copier seulement</button></div></li>
-      <li><b>Rapporter la réponse.</b> Dans Claude, cliquez sur « Copier » sous le bloc de code (ou copiez toute la réponse), puis collez-la ici.
+      <li><b>Rapporter la réponse.</b> Claude répond par une courte liste de corrections (« 14: 1=Am 4=F… ») : copiez sa réponse et collez-la ici, Pupitre place les accords lui-même.
         <textarea id="clIn" class="cl-in" spellcheck="false" placeholder="Collez ici la réponse de Claude"></textarea>
         <div><button class="btn" id="clCheck">Voir le résultat</button></div></li>
     </ol>
@@ -1241,12 +1280,14 @@ function claudeSheet(s) {
       const txt = $('#clIn', el).value.trim();
       const out = $('#clOut', el);
       if (!txt) { out.innerHTML = '<p class="warn">Collez d\'abord la réponse de Claude.</p>'; return; }
-      const body = parseClaudeReply(txt);
+      const res = parseClaudeReply(txt, s.body);
+      if (!res.n) { out.innerHTML = '<p class="warn">Aucune correction reconnue. Copiez tout le bloc de code de la réponse de Claude (les lignes du type « 14: 1=Am 4=F »).</p>'; return; }
+      const body = res.body;
       const after = ChordPro.render(body);
       const n0 = countChords(before), n1 = countChords(after);
       if (!n1) { out.innerHTML = '<p class="warn">Cette réponse ne contient pas d\'accords entre crochets. Copiez le bloc de code de Claude en entier.</p>'; return; }
       const lost = keepLines(s.body) - keepLines(body);
-      out.innerHTML = `<h3>Résultat : ${n0} → ${n1} accords</h3>
+      out.innerHTML = `<h3>Résultat : ${n0} → ${n1} accords${res.n > 0 ? ` (${res.n} ligne${res.n > 1 ? 's' : ''} corrigée${res.n > 1 ? 's' : ''})` : ''}</h3>
         ${lost > 0 ? `<p class="warn">Attention : ${lost} remarque(s) ou repère(s) de chanteur ont disparu dans la réponse.</p>` : ''}
         <div class="preview cl-prev">${previewHtml(after)}</div>
         <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" style="flex:none" id="clNo">Ne pas appliquer</button>
