@@ -98,11 +98,10 @@ function confirmBox(title, text, okLabel) {
   });
 }
 
-const COLORS = ['#3B5BA5', '#B7791F', '#2F855A', '#9B2C2C', '#6B46C1', '#2C7A7B', '#C05621', '#4A5568'];
 function hash(s) { let h = 0; for (const c of s) h = (h * 31 + c.codePointAt(0)) | 0; return Math.abs(h); }
 function avatar(s) {
   if (s.icon) return `<div class="avatar emoji">${esc(s.icon)}</div>`;
-  return `<div class="avatar" style="background:${COLORS[hash(s.artist || s.title) % COLORS.length]}">${esc(s.letter)}</div>`;
+  return `<div class="avatar">${esc(s.letter)}</div>`;
 }
 
 // Menus déroulants et actions (délégation globale)
@@ -141,7 +140,7 @@ ACT.back = () => { if (history.length > 1) history.back(); else go('#/'); };
 function renderLibrary() {
   app.innerHTML = `
   <div class="topbar">
-    <h1>🎹 Pupitre</h1><div class="spacer"></div>
+    <h1 class="brand">Pupitre</h1><div class="spacer"></div>
     <button class="icon-btn" data-act="toggleGrid" title="Liste ou icônes">${P.grid ? '☰' : '▦'}</button>
     <div class="menu-wrap"><button class="icon-btn" data-menu="mainMenu" title="Menu">⋮</button>
       <div class="menu" id="mainMenu">
@@ -219,24 +218,30 @@ function renderSongList() {
     box.innerHTML = `<div class="grid">${list.map(s => `
       <div class="card" data-song="${esc(s.id)}">${avatar(s)}<div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>`).join('')}</div>`;
   } else {
-    box.innerHTML = list.map((s, i) => `
-      <div class="song-row" data-song="${esc(s.id)}" id="row-${i}">${avatar(s)}
-        <div class="info"><div class="t">${esc(s.title)}</div><div class="a">${esc(s.artist)}</div></div>
-        ${P.favorites.includes(s.id) ? '<span style="color:var(--gold)">★</span>' : ''}</div>`).join('');
-    if (ui.filter !== 2 && !ui.query.trim() && list.length > 12) {
-      const first = {};
-      list.forEach((s, i) => { if (!(s.letter in first)) first[s.letter] = i; });
+    const grouped = ui.filter !== 2;
+    let lastL = null;
+    box.innerHTML = '<div class="toc">' + list.map((s, i) => {
+      let h = '';
+      if (grouped && s.letter !== lastL) { lastL = s.letter; h = `<div class="letter" id="L-${s.letter}">${s.letter}</div>`; }
+      return h + `<div class="song-row" data-song="${esc(s.id)}" tabindex="0">
+        ${s.icon ? `<span class="ico">${esc(s.icon)}</span>` : ''}<span class="t">${esc(s.title)}</span>
+        <span class="lead"></span><span class="a">${esc(s.artist)}</span>${s.key ? `<span class="k">${esc(s.key)}</span>` : ''}
+        ${P.favorites.includes(s.id) ? '<span class="fav" title="Favori">★</span>' : ''}</div>`;
+    }).join('') + '</div>';
+    if (grouped && !ui.query.trim() && list.length > 12) {
+      const letters = [...new Set(list.map(s => s.letter))];
       const bar = document.createElement('div');
       bar.className = 'alpha';
-      bar.innerHTML = Object.keys(first).sort().map(l => `<button data-row="${first[l]}">${l}</button>`).join('');
+      bar.innerHTML = letters.map(l => `<button data-l="${l}">${l}</button>`).join('');
       bar.onclick = e => {
-        const b = e.target.closest('[data-row]');
-        if (b) { const r = $('#row-' + b.dataset.row); window.scrollTo({ top: r.offsetTop - 70 }); }
+        const b = e.target.closest('[data-l]');
+        if (b) { const r = document.getElementById('L-' + b.dataset.l); window.scrollTo({ top: r.getBoundingClientRect().top + window.scrollY - 70 }); }
       };
       app.appendChild(bar);
     }
   }
   box.onclick = e => { const r = e.target.closest('[data-song]'); if (r) go('#/song/' + encodeURIComponent(r.dataset.song)); };
+  box.onkeydown = e => { const r = e.target.closest('[data-song]'); if (r && e.key === 'Enter') go('#/song/' + encodeURIComponent(r.dataset.song)); };
 }
 
 function renderGroups(el, artists) {
@@ -375,6 +380,7 @@ function renderSong(id, params) {
     ${sl ? `<button class="icon-btn" id="prevSong" ${idx <= 0 ? 'disabled' : ''} title="Morceau précédent">⏮</button>
       <span>${idx + 1}/${ids.length}</span>
       <button class="icon-btn" id="nextSong" ${idx >= ids.length - 1 ? 'disabled' : ''} title="Morceau suivant">⏭</button>` : ''}
+    <button class="btn claude-btn" id="claudeBtn" title="Compléter et corriger les accords avec Claude">✦ Claude</button>
     <button class="icon-btn" id="listenBtn" title="Écouter le morceau">🎧</button>
     <button class="icon-btn" id="recBtn" title="Enregistrements">🎙</button>
     <button class="icon-btn" id="favBtn" title="Favori" style="color:var(--gold)">${P.favorites.includes(id) ? '★' : '☆'}</button>
@@ -384,6 +390,7 @@ function renderSong(id, params) {
         <button id="mSet">🎶 Ajouter à une setlist</button>
         <button id="mChords">${P.hideChords ? '🎼 Afficher les accords' : '📝 Paroles seules'}</button>
         <button id="mPrint">🖨️ Imprimer</button>
+        ${DB.undo && DB.undo.id === id ? '<button id="mUndo">↶ Annuler la dernière correction</button>' : ''}
         <button id="mDel">🗑️ Supprimer le morceau</button>
       </div></div>
   </div>
@@ -514,6 +521,10 @@ function renderSong(id, params) {
   $('#mSet').onclick = () => addToSetlistSheet(id);
   $('#mChords').onclick = () => { P.hideChords = !P.hideChords; save(); route(); };
   $('#mPrint').onclick = () => window.print();
+  $('#claudeBtn').onclick = () => claudeSheet(s);
+  if ($('#mUndo')) $('#mUndo').onclick = () => {
+    DB.songs[id] = DB.undo.text; delete DB.undo; save(); rebuild(); toast('Correction annulée'); route();
+  };
   $('#mDel').onclick = async () => {
     if (await confirmBox(`Supprimer « ${s.title} » ?`, 'Le morceau sera retiré de la bibliothèque et des setlists.', 'Supprimer')) {
       deleteSong(id); go('#/');
@@ -722,7 +733,7 @@ function addToSetlistSheet(songId) {
 
 // ======================= Chanteurs =======================
 const DEFAULT_SINGERS = ['Moi', 'Partenaire', 'Ensemble'];
-const VOICE_COLORS = ['#2f6fdb', '#d6336c', '#2f9e44', '#e8590c', '#7048e8', '#0c8599'];
+const VOICE_COLORS = ['#2e5c9a', '#b0386a', '#3d7a4a', '#b8661f', '#6a4c9c', '#1f7a80'];
 function voiceColor(v) {
   const i = (P.singers || DEFAULT_SINGERS).indexOf(v);
   return VOICE_COLORS[(i >= 0 ? i : hash(v) + 3) % VOICE_COLORS.length];
@@ -990,24 +1001,27 @@ async function recordingsSheet(song) {
 // ======================= Fiche d'accord =======================
 function keyboardSvg(lh, rh, names, mini = false) {
   const all = lh.concat(rh);
-  const start = Math.floor(Math.min(...all) / 12) * 12, end = (Math.floor(Math.max(...all) / 12) + 1) * 12;
+  // Miniatures : toujours deux octaves (14 touches blanches) → même taille de touche partout
+  let start = Math.floor(Math.min(...all) / 12) * 12, end = (Math.floor(Math.max(...all) / 12) + 1) * 12;
+  if (mini) { if (Math.max(...all) >= start + 24) start += 12; end = start + 24; if (Math.min(...all) < start) { start -= 12; end -= 12; } }
   const isBlack = m => [1, 3, 6, 8, 10].includes(Notes.mod12(m));
   const whites = [];
   for (let m = start; m < end; m++) if (!isBlack(m)) whites.push(m);
-  const W = 40, H = 160, BW = 25, BH = 98;
-  const fill = (m, def) => rh.includes(m) ? 'var(--chord)' : lh.includes(m) ? '#5a7bd8' : def;
-  let svg = `<svg class="kbd${mini ? ' mini' : ''}" viewBox="0 0 ${whites.length * W} ${H}" preserveAspectRatio="none">`;
+  const W = 40, H = mini ? 120 : 160, BW = 25, BH = mini ? 74 : 98;
+  const on = m => rh.includes(m) || lh.includes(m);
+  const fill = (m, def) => rh.includes(m) ? 'var(--chord)' : lh.includes(m) ? 'var(--lh)' : def;
+  let svg = `<svg class="kbd${mini ? ' mini' : ''}" viewBox="0 0 ${whites.length * W} ${H}" preserveAspectRatio="xMidYMid meet">`;
   whites.forEach((m, i) => {
-    svg += `<rect x="${i * W}" y="0" width="${W}" height="${H}" fill="${fill(m, '#fff')}" stroke="#555" stroke-width="1.2"/>`;
-    if (!mini && (rh.includes(m) || lh.includes(m))) svg += `<text x="${i * W + W / 2}" y="${H - 12}" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
+    svg += `<rect x="${i * W}" y="0" width="${W}" height="${H}" rx="3" fill="${fill(m, 'var(--key)')}" stroke="var(--keyline)" stroke-width="${mini ? 4 : 1.5}"/>`;
+    if (!mini && on(m)) svg += `<text x="${i * W + W / 2}" y="${H - 12}" text-anchor="middle" font-size="13" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
   });
   for (let m = start; m < end; m++) {
     if (!isBlack(m)) continue;
     const i = whites.indexOf(m - 1);
     if (i < 0) continue;
     const x = (i + 1) * W - BW / 2;
-    svg += `<rect x="${x}" y="0" width="${BW}" height="${BH}" rx="2" fill="${fill(m, '#1e1e1e')}"/>`;
-    if (!mini && (rh.includes(m) || lh.includes(m))) svg += `<text x="${x + BW / 2}" y="${BH - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
+    svg += `<rect x="${x}" y="0" width="${BW}" height="${BH}" rx="3" fill="${fill(m, 'var(--keyblack)')}"/>`;
+    if (!mini && on(m)) svg += `<text x="${x + BW / 2}" y="${BH - 8}" text-anchor="middle" font-size="10" font-weight="700" fill="#fff">${esc(names[Notes.mod12(m)] || '')}</text>`;
   }
   return svg + '</svg>';
 }
@@ -1155,8 +1169,97 @@ return JSON.stringify(res);
 function bookmarkletHref() {
   const appUrl = location.href.split('#')[0];
   const code = `(function(){var r=${EXTRACT_SRC.replace(/\n/g, '')};` +
-    `window.open(${JSON.stringify(appUrl)}+'#/import?d='+encodeURIComponent(r),'_blank');})();`;
+    `var w=window.open(${JSON.stringify(appUrl)}+'#/import?d='+encodeURIComponent(r),'pupitre');if(w)w.focus();})();`;
   return 'javascript:' + encodeURIComponent(code);
+}
+
+function countChords(lines) { return lines.reduce((a, l) => a + (l.units ? l.units.filter(u => u.chord !== null).length : 0), 0); }
+function previewHtml(lines) {
+  return lines.map(l => {
+    if (l.type === 'blank') return '<div class="blank"></div>';
+    if (l.type === 'comment') return `<div><span class="comment">${esc(l.text)}</span></div>`;
+    if (l.type === 'tab') return `<div class="tabline">${esc(l.text)}</div>`;
+    if (l.type === 'note') return `<div><span class="note">${esc(l.text)}</span></div>`;
+    if (!l.hasChords) return `<div class="line plain">${esc(l.plain)}</div>`;
+    return '<div class="line">' + l.units.map(u => `<span class="u${u.space ? ' sp' : ''}"><span class="c">${esc(u.chord !== null ? (Chord.parse(u.chord)?.display() ?? u.chord) : '')}</span><span class="w">${esc(u.text)}</span></span>`).join('') + '</div>';
+  }).join('');
+}
+
+// ======================= Améliorer avec Claude =======================
+const CLAUDE_PROMPT = `Voici un morceau (paroles et accords) au format ChordPro : chaque accord est entre crochets, juste avant la syllabe sur laquelle il tombe, par exemple « [Am]Quand il me [F]prend dans ses bras ».
+Il a été importé d'un site de partitions et il est incomplet. Corrige-le ainsi :
+1. Accords restés en texte : s'il reste des lignes contenant seulement des noms d'accords, ou des noms d'accords mêlés aux paroles sans crochets, place-les entre crochets au bon endroit dans la ligne de paroles correspondante.
+2. Accords manquants : si un couplet, un refrain ou une autre partie n'a pas d'accords alors que la même partie en a ailleurs dans le morceau, recopie la même grille en plaçant les accords aux endroits équivalents (même nombre de syllabes, même place dans le vers).
+3. Ne change pas les paroles ni l'ordre des lignes. Garde telles quelles toutes les lignes qui commencent par une accolade {…} (titres de parties, remarques, chanteurs).
+4. N'invente pas d'accords pour une partie qui n'a aucun modèle dans le morceau : laisse-la telle quelle.
+Réponds avec le morceau corrigé complet dans un seul bloc de code, puis une courte liste de ce que tu as changé.`;
+
+function claudeMessage(s) { return CLAUDE_PROMPT + '\n\n```\n' + s.body.trim() + '\n```'; }
+
+function parseClaudeReply(txt) {
+  const blocks = [...txt.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].map(m => m[1]);
+  let body = blocks.length ? blocks.sort((a, b) => b.length - a.length)[0] : txt;
+  if (/\{\s*(title|t)\s*:/.test(body)) body = SongFormat.parse('', body).body;
+  return ChordImport.toChordPro(body.trim());
+}
+
+function claudeSheet(s) {
+  const before = ChordPro.render(s.body);
+  const keepLines = t => t.split('\n').filter(l => /^\{\s*x_(note|note_small|voice)\b/.test(l.trim())).length;
+  openSheet(`<h2>Améliorer avec Claude</h2>
+    <p class="hint">Claude complète les parties restées sans accords (en reprenant la grille des parties identiques) et remet
+      au-dessus des paroles les accords restés en texte. Il travaille avec votre compte Claude : connectez-vous sur claude.ai dans ce navigateur si besoin.</p>
+    <ol class="steps">
+      <li><b>Envoyer le morceau à Claude.</b> Claude s'ouvre dans un autre onglet avec le morceau et les consignes ; s'ils n'apparaissent pas, collez-les avec <kbd>Ctrl</kbd>+<kbd>V</kbd> et envoyez.
+        <div style="margin-top:8px"><button class="btn primary" id="clOpen">Ouvrir Claude avec ce morceau</button>
+        <button class="btn" id="clCopy">Copier seulement</button></div></li>
+      <li><b>Rapporter la réponse.</b> Dans Claude, cliquez sur « Copier » sous le bloc de code (ou copiez toute la réponse), puis collez-la ici.
+        <textarea id="clIn" class="cl-in" spellcheck="false" placeholder="Collez ici la réponse de Claude"></textarea>
+        <div><button class="btn" id="clCheck">Voir le résultat</button></div></li>
+    </ol>
+    <div id="clOut"></div>
+    <details class="quickfix"><summary>Réparation rapide, sans Claude</summary>
+      <p class="hint">Remet au-dessus des paroles les lignes d'accords restées en texte. Ne complète pas les accords manquants.</p>
+      <button class="btn" id="clQuick">Réparer maintenant</button></details>`, el => {
+    const msg = claudeMessage(s);
+    const copy = async () => { try { await navigator.clipboard.writeText(msg); return true; } catch (e) { return false; } };
+    $('#clCopy', el).onclick = async () => toast(await copy() ? 'Morceau et consignes copiés : collez-les dans Claude' : 'Copie impossible');
+    $('#clOpen', el).onclick = async () => {
+      await copy();
+      const url = 'https://claude.ai/new' + (msg.length < 7000 ? '?q=' + encodeURIComponent(msg) : '');
+      const w = window.open(url, 'claude');
+      if (w) w.focus();
+      if (msg.length >= 7000) toast('Morceau long : collez-le dans Claude avec Ctrl+V');
+      setTimeout(() => $('#clIn', el)?.focus(), 300);
+    };
+    const apply = (body, label) => {
+      DB.undo = { id: s.id, text: DB.songs[s.id] };
+      putSong(Object.assign({}, s, { body }));
+      closeSheet(); toast(label + ' · menu ⋮ pour annuler'); route();
+    };
+    $('#clCheck', el).onclick = () => {
+      const txt = $('#clIn', el).value.trim();
+      const out = $('#clOut', el);
+      if (!txt) { out.innerHTML = '<p class="warn">Collez d\'abord la réponse de Claude.</p>'; return; }
+      const body = parseClaudeReply(txt);
+      const after = ChordPro.render(body);
+      const n0 = countChords(before), n1 = countChords(after);
+      if (!n1) { out.innerHTML = '<p class="warn">Cette réponse ne contient pas d\'accords entre crochets. Copiez le bloc de code de Claude en entier.</p>'; return; }
+      const lost = keepLines(s.body) - keepLines(body);
+      out.innerHTML = `<h3>Résultat : ${n0} → ${n1} accords</h3>
+        ${lost > 0 ? `<p class="warn">Attention : ${lost} remarque(s) ou repère(s) de chanteur ont disparu dans la réponse.</p>` : ''}
+        <div class="preview cl-prev">${previewHtml(after)}</div>
+        <div class="row" style="justify-content:flex-end;margin-top:10px"><button class="btn" style="flex:none" id="clNo">Ne pas appliquer</button>
+        <button class="btn primary" style="flex:none" id="clYes">Remplacer le morceau</button></div>`;
+      $('#clNo', el).onclick = () => { out.innerHTML = ''; };
+      $('#clYes', el).onclick = () => apply(body, 'Morceau corrigé');
+    };
+    $('#clQuick', el).onclick = () => {
+      const r = ChordImport.repairBody(s.body);
+      if (!r.changed) { toast('Aucune ligne d\'accords en texte trouvée'); return; }
+      apply(r.body, `${r.changed} ligne(s) réparée(s)`);
+    };
+  });
 }
 
 function renderImport(params) {
@@ -1174,7 +1277,7 @@ function renderImport(params) {
   <div class="form">
     ${pre.text ? '' : `
     <div class="box"><h3>Depuis un site</h3>
-      <div class="sites">${sites.map((s, i) => `<a class="site" href="${esc(s.url)}" target="_blank" rel="noopener" ${i >= DEFAULT_SITES.length ? `data-custom="${i - DEFAULT_SITES.length}"` : ''}><span>${esc(s.icon)}</span>${esc(s.name)}</a>`).join('')}
+      <div class="sites">${sites.map((s, i) => `<a class="site" href="${esc(s.url)}" target="pupitre-web" ${i >= DEFAULT_SITES.length ? `data-custom="${i - DEFAULT_SITES.length}"` : ''}><span>${esc(s.icon)}</span>${esc(s.name)}</a>`).join('')}
         <a class="site" href="#" id="addSite"><span>➕</span>Ajouter un site</a></div>
       <p class="hint" style="margin-top:14px"><b>Import en un clic :</b> faites glisser ce bouton dans votre barre de favoris
         (<kbd>Ctrl</kbd>+<kbd>Maj</kbd>+<kbd>B</kbd> pour l'afficher) :
@@ -1198,15 +1301,9 @@ function renderImport(params) {
     if (on) {
       const cp = ChordImport.toChordPro(raw.value);
       const lines = ChordPro.render(cp);
-      const n = lines.reduce((a, l) => a + (l.units ? l.units.filter(u => u.chord !== null).length : 0), 0);
+      const n = countChords(lines);
       $('#nChords').textContent = `${n} accords reconnus`;
-      prev.innerHTML = lines.map(l => {
-        if (l.type === 'blank') return '<div class="blank"></div>';
-        if (l.type === 'comment') return `<div><span class="comment">${esc(l.text)}</span></div>`;
-        if (l.type === 'tab') return `<div class="tabline">${esc(l.text)}</div>`;
-        if (!l.hasChords) return `<div class="line plain">${esc(l.plain)}</div>`;
-        return '<div class="line">' + l.units.map(u => `<span class="u${u.space ? ' sp' : ''}"><span class="c">${esc(u.chord !== null ? (Chord.parse(u.chord)?.display() ?? u.chord) : '')}</span><span class="w">${esc(u.text)}</span></span>`).join('') + '</div>';
-      }).join('');
+      prev.innerHTML = previewHtml(lines);
     } else $('#nChords').textContent = '';
   };
   $('#tabText').onclick = () => showPrev(false);
@@ -1308,5 +1405,18 @@ function renderSetlist(setId) {
 // ======================= Démarrage =======================
 applyTheme();
 rebuild();
+window.name = 'pupitre';
+window.addEventListener('storage', e => {
+  if (e.key !== KEY || !e.newValue) return;
+  try {
+    const n = JSON.parse(e.newValue);
+    DB.songs = n.songs || {}; DB.setlists = n.setlists || []; DB.sites = n.sites || []; DB.undo = n.undo;
+    Object.assign(P, n.prefs || {}); rebuild();
+    if (!location.hash || location.hash === '#/' || location.hash === '#') renderLibrary();
+  } catch (err) { /* ignoré */ }
+});
+if ('launchQueue' in window) window.launchQueue.setConsumer(p => {
+  if (p.targetURL) { const h = new URL(p.targetURL).hash; if (h && h !== location.hash) location.hash = h; }
+});
 route();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');

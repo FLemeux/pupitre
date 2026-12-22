@@ -393,6 +393,14 @@ const ChordImport = {
     }
     return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
   },
+  // Réparation locale d'un morceau déjà importé : lignes d'accords restées en texte
+  repairBody(body) {
+    const before = body.replace(/\r/g, '').trim();
+    const after = ChordImport.toChordPro(before);
+    const a = before.split('\n').filter(l => l.trim()), b = after.split('\n').filter(l => l.trim());
+    const set = new Set(b);
+    return { body: after, changed: a.filter(l => !set.has(l)).length };
+  },
 };
 
 // ---------- Morceaux (même format .cho que l'appli Android) ----------

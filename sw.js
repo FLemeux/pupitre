@@ -1,6 +1,6 @@
 // Pupitre : fonctionne hors ligne (les fichiers de l'appli sont gardés en cache).
-const CACHE = 'pupitre-v4';
-const FILES = ['./', 'index.html', 'style.css', 'music.js', 'app.js', 'jszip.min.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
+const CACHE = 'pupitre-v5';
+const FILES = ['./', 'index.html', 'style.css', 'music.js', 'app.js', 'jszip.min.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/cormorant-garamond-latin-500-italic.woff2', 'fonts/cormorant-garamond-latin-500-normal.woff2', 'fonts/cormorant-garamond-latin-600-normal.woff2', 'fonts/literata-latin-400-italic.woff2', 'fonts/literata-latin-400-normal.woff2', 'fonts/literata-latin-600-normal.woff2'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));

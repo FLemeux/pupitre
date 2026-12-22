@@ -23,3 +23,13 @@ Import depuis les sites : faire glisser le bouton « → Pupitre » (écran Ajou
 dans la barre de favoris, puis cliquer dessus sur la page d'un morceau.
 
 Mise à jour : remplacer les fichiers sur GitHub ; l'appli se met à jour à l'ouverture suivante.
+
+Nouveautés (décembre 2026)
+- Nouvelle apparence « partition » (papier ivoire, accords bordeaux, mode sombre assorti) et nouvelle icône.
+- Miniatures de clavier toutes à la même taille (deux octaves).
+- Bouton « ✦ Claude » sur chaque morceau : envoie le morceau à Claude (votre compte claude.ai) pour
+  compléter les accords manquants et replacer les accords restés en texte ; on recolle la réponse,
+  on vérifie l'aperçu, puis « Remplacer le morceau ». Menu ⋮ › « Annuler la dernière correction » pour revenir en arrière.
+  Une « réparation rapide, sans Claude » est aussi proposée.
+- Import : les sites s'ouvrent toujours dans le même onglet, et le favori « → Pupitre » renvoie dans l'onglet
+  Pupitre déjà ouvert. IMPORTANT : supprimez l'ancien favori « → Pupitre » et faites glisser le nouveau.
