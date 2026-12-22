@@ -61,6 +61,57 @@ function toast(msg) {
 function applyTheme() {
   const dark = P.theme === 2 || (P.theme === 0 && matchMedia('(prefers-color-scheme: dark)').matches);
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  applyColors();
+}
+
+// ----- Couleurs personnalisées (une série pour le thème clair, une pour le sombre) -----
+const COLOR_SLOTS = [
+  ['accent', 'Titre, onglets et boutons'],
+  ['chord', 'Accords'],
+  ['section', 'Titres de parties (Couplet, Refrain…)'],
+  ['text', 'Texte des paroles'],
+  ['bg', 'Fond de la page'],
+  ['surface', 'Barres du haut et du bas, fenêtres'],
+  ['gold', 'Favoris et boutons activés'],
+];
+const COLOR_DEFAULTS = {
+  light: { accent: '#7a2434', chord: '#8e2438', section: '#8e2438', text: '#2b2520', bg: '#f3eddf', surface: '#fbf8f0', gold: '#a07a2c' },
+  dark: { accent: '#d48c97', chord: '#e6a4ae', section: '#e6a4ae', text: '#eee4d0', bg: '#1e1915', surface: '#28211c', gold: '#d4af63' },
+};
+const SWATCHES = {
+  light: ['#7a2434', '#a3263a', '#b8461f', '#9a6a12', '#3d6b2f', '#1f6b63', '#24508a', '#2e3a6e', '#5b3a82', '#8a2f6b', '#2b2520', '#6b6259'],
+  dark: ['#e6a4ae', '#f08c84', '#f2a96b', '#e7c766', '#a8d08d', '#7fd1c3', '#8fb8ef', '#a9a6f0', '#cfa4ec', '#ef9ccc', '#eee4d0', '#b5aa98'],
+  bg: ['#f3eddf', '#ffffff', '#f4f1ea', '#eef2f0', '#eef1f6', '#f6eef0', '#fbf3da', '#1e1915', '#16191f', '#121a17', '#1c1726', '#000000'],
+};
+const MOODS = {
+  light: [['Bordeaux', {}], ['Bleu encre', { accent: '#24508a', chord: '#1f4e8c', section: '#24508a', gold: '#b07d1c' }],
+    ['Vert sapin', { accent: '#2f5d3a', chord: '#2f6b3f', section: '#2f5d3a', gold: '#a07a2c' }],
+    ['Prune', { accent: '#5b2a5e', chord: '#7a2f74', section: '#5b2a5e', gold: '#a07a2c' }],
+    ['Noir et blanc', { accent: '#222222', chord: '#000000', section: '#444444', text: '#111111', bg: '#ffffff', surface: '#f5f5f5', gold: '#666666' }]],
+  dark: [['Bordeaux', {}], ['Bleu nuit', { accent: '#8fb8ef', chord: '#9cc4f5', section: '#8fb8ef', bg: '#141820', surface: '#1d2230' }],
+    ['Vert sapin', { accent: '#93c59f', chord: '#a8d08d', section: '#93c59f', bg: '#131a16', surface: '#1b241f' }],
+    ['Scène (or)', { accent: '#e7c766', chord: '#f2c94c', section: '#e7c766', bg: '#121212', surface: '#1c1c1c' }]],
+};
+const themeName = () => document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+function contrastText(hex) {
+  const n = parseInt(hex.slice(1), 16), c = [n >> 16, (n >> 8) & 255, n & 255].map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
+  return .2126 * c[0] + .7152 * c[1] + .0722 * c[2] > .4 ? '#1e1915' : '#fbf8f0';
+}
+function applyColors() {
+  const st = document.documentElement.style, t = themeName();
+  const custom = (P.colors && P.colors[t]) || {};
+  const all = Object.assign({}, COLOR_DEFAULTS[t], custom);
+  ['accent', 'chord', 'section', 'text', 'bg', 'surface', 'gold', 'muted', 'line', 'surface2', 'on-accent', 'on-gold'].forEach(k => st.removeProperty('--' + k));
+  if (!Object.keys(custom).length) return;
+  for (const [k] of COLOR_SLOTS) if (custom[k]) st.setProperty('--' + k, custom[k]);
+  if (custom.text || custom.bg || custom.surface) {
+    st.setProperty('--muted', `color-mix(in srgb, ${all.text} 62%, ${all.bg})`);
+    st.setProperty('--line', `color-mix(in srgb, ${all.text} 18%, ${all.bg})`);
+    st.setProperty('--surface2', `color-mix(in srgb, ${all.text} 9%, ${all.surface})`);
+  }
+  st.setProperty('--on-accent', contrastText(all.accent));
+  st.setProperty('--on-gold', contrastText(all.gold));
+  const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = all.surface;
 }
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
@@ -275,18 +326,54 @@ ACT.settings = () => {
     `<label><input type="radio" name="${name}" value="${i}" ${i === val ? 'checked' : ''}> ${o}</label>`).join('')}</div>`;
   openSheet(`<h2>Réglages</h2>
     <h4>Thème</h4>${radio('theme', ['Système', 'Clair', 'Sombre'], P.theme)}
+    <h4>Couleurs</h4><div id="colorBox"></div>
     <h4>Noms des notes (fiches d'accords)</h4>${radio('notes', ['Do Ré Mi', 'C D E'], P.frenchNotes ? 0 : 1)}
     <h4>Altérations des accords transposés</h4>${radio('acc', ['Auto', '♯', '♭'], P.accMode)}
     <div class="row" style="justify-content:flex-end"><button class="btn primary" id="sOk" style="flex:none">Fermer</button></div>`,
   el => {
     el.addEventListener('change', e => {
       const v = +e.target.value;
-      if (e.target.name === 'theme') { P.theme = v; applyTheme(); }
+      if (e.target.name === 'theme') { P.theme = v; applyTheme(); drawColors(); }
       if (e.target.name === 'notes') P.frenchNotes = v === 0;
       if (e.target.name === 'acc') P.accMode = v;
       save();
     });
     $('#sOk', el).onclick = closeSheet;
+    const box = $('#colorBox', el);
+    function drawColors() {
+      const t = themeName(), cur = Object.assign({}, COLOR_DEFAULTS[t], (P.colors || {})[t]);
+      box.innerHTML = `<p class="hint">Réglages du thème ${t === 'dark' ? 'sombre' : 'clair'} (l'autre thème garde ses propres couleurs). Le carré ouvre la palette complète.</p>
+        <div class="moods">${MOODS[t].map((m, i) => `<button class="chip mood" data-mood="${i}"><i style="background:${m[1].chord || COLOR_DEFAULTS[t].chord}"></i>${esc(m[0])}</button>`).join('')}</div>
+        <div class="colors">${COLOR_SLOTS.map(([k, label]) => {
+          const sw = (k === 'bg' || k === 'surface') ? SWATCHES.bg : k === 'text' ? [COLOR_DEFAULTS[t].text, '#000000', '#ffffff', '#3a3a3a', '#1f2a44', '#e8e8e8'] : SWATCHES[t];
+          return `<div class="crow" data-k="${k}"><span class="lbl">${label}</span>
+            <span class="sw">${sw.map(c => `<button style="background:${c}" data-c="${c}" title="${c}" class="${c === cur[k] ? 'on' : ''}"></button>`).join('')}</span>
+            <input type="color" value="${cur[k]}" aria-label="${esc(label)}">
+            <button class="reset" title="Couleur d'origine">↺</button></div>`;
+        }).join('')}</div>
+        <div class="row" style="justify-content:flex-start"><button class="btn" id="cReset" style="flex:none">Remettre toutes les couleurs d'origine</button></div>`;
+    }
+    const setColor = (k, c) => {
+      const t = themeName();
+      P.colors = P.colors || {}; P.colors[t] = P.colors[t] || {};
+      if (c === null || c === COLOR_DEFAULTS[t][k]) delete P.colors[t][k]; else P.colors[t][k] = c;
+      applyColors(); save();
+    };
+    box.addEventListener('input', e => {
+      const row = e.target.closest('.crow');
+      if (row && e.target.type === 'color') { setColor(row.dataset.k, e.target.value); $$('.sw button', row).forEach(b => b.classList.toggle('on', b.dataset.c === e.target.value)); }
+    });
+    box.addEventListener('change', e => e.stopPropagation());
+    box.addEventListener('click', e => {
+      const row = e.target.closest('.crow'), t = themeName();
+      if (e.target.dataset.c && row) { setColor(row.dataset.k, e.target.dataset.c); drawColors(); }
+      else if (e.target.classList.contains('reset') && row) { setColor(row.dataset.k, null); drawColors(); }
+      else if (e.target.closest('[data-mood]')) {
+        P.colors = P.colors || {}; P.colors[t] = Object.assign({}, MOODS[t][+e.target.closest('[data-mood]').dataset.mood][1]);
+        applyColors(); save(); drawColors();
+      } else if (e.target.id === 'cReset') { if (P.colors) delete P.colors[t]; applyColors(); save(); drawColors(); }
+    });
+    drawColors();
   });
 };
 
