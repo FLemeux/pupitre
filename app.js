@@ -476,6 +476,7 @@ function renderSong(id, params) {
         <button id="mEdit">✏️ Modifier</button>
         <button id="mSet">🎶 Ajouter à une setlist</button>
         <button id="mChords">${P.hideChords ? '🎼 Afficher les accords' : '📝 Paroles seules'}</button>
+        <button id="mShare">📤 Partager le morceau</button>
         <button id="mPrint">🖨️ Imprimer</button>
         ${DB.undo && DB.undo.id === id ? '<button id="mUndo">↶ Annuler la dernière correction</button>' : ''}
         <button id="mDel">🗑️ Supprimer le morceau</button>
@@ -500,6 +501,7 @@ function renderSong(id, params) {
     <button class="icon-btn" id="notesBtn" title="Mode notes : cliquer une ligne pour y ajouter une remarque">📝</button>
     <button class="icon-btn" id="voiceBtn" title="Qui chante : colorier des lignes ou des parties">🎤</button>
     <button class="icon-btn" id="chordListBtn" title="Afficher / masquer les accords du morceau">🎹</button>
+    <button class="icon-btn" id="saxBtn" title="Doigtés au saxophone">🎷</button>
     <button class="icon-btn" id="layoutBtn" title="Tout le morceau sur l'écran (colonnes, taille automatique)">▥</button>
     <button class="icon-btn" id="fsBtn" title="Plein écran">⛶</button>
   </div></div>`;
@@ -534,6 +536,10 @@ function renderSong(id, params) {
       ${voicesUsed.length ? `<div class="legend">${voicesUsed.map(v => `<span class="vchip" style="--vc:${voiceColor(v)}">${esc(v)}</span>`).join('')}</div>` : ''}
       ${P.chordList !== false && seq.length ? `<div class="chordlist">${Object.keys(uniqChords).map(k =>
         `<button class="cl" data-cl="${esc(k)}" title="Accord ${esc(k)}">${keyboardSvg([], suggest[k].rh, chordNames(uniqChords[k]), true)}<b>${esc(k)}</b></button>`).join('')}</div>` : ''}
+      ${P.saxOn && seq.length ? `<div class="saxpanel"><div class="sxhead"><select id="saxType" aria-label="Type de saxophone">${Object.entries(SAXES).map(([k, v]) =>
+        `<option value="${k}" ${k === (P.sax || 'alto') ? 'selected' : ''}>${v.name}</option>`).join('')}</select>
+        <span class="hint">Le saxo joue une note à la fois : doigtés des notes de chaque accord, à jouer en arpège ou en choisissant une note. Noms en notes écrites pour le saxo.</span></div>
+        <div class="sxlist">${Object.keys(uniqChords).map(k => saxRowHtml(uniqChords[k])).join('')}</div></div>` : ''}
     </div>`;
     for (const l of lines) {
       if (l.type === 'blank') html += '<div class="blank"></div>';
@@ -608,6 +614,7 @@ function renderSong(id, params) {
   $('#mSet').onclick = () => addToSetlistSheet(id);
   $('#mChords').onclick = () => { P.hideChords = !P.hideChords; save(); route(); };
   $('#mPrint').onclick = () => window.print();
+  $('#mShare').onclick = () => shareSheet(s);
   $('#claudeBtn').onclick = () => claudeSheet(s);
   if ($('#mUndo')) $('#mUndo').onclick = () => {
     DB.songs[id] = DB.undo.text; delete DB.undo; save(); rebuild(); toast('Correction annulée'); route();
@@ -622,8 +629,13 @@ function renderSong(id, params) {
   let notesMode = false, voiceMode = false;
   let selVoice = (P.singers || DEFAULT_SINGERS)[0];
   $('#layoutBtn').onclick = () => { P.layout = P.layout === 'fit' ? 'normal' : 'fit'; save(); fit(); };
-  $('#chordListBtn').onclick = () => { P.chordList = P.chordList === false; save(); draw(); };
-  $('#chordListBtn').classList.toggle('active', P.chordList !== false);
+  const syncBtns = () => {
+    $('#chordListBtn').classList.toggle('active', P.chordList !== false);
+    $('#saxBtn').classList.toggle('active', !!P.saxOn);
+  };
+  $('#chordListBtn').onclick = () => { P.chordList = P.chordList === false; save(); syncBtns(); draw(); };
+  $('#saxBtn').onclick = () => { P.saxOn = !P.saxOn; save(); syncBtns(); draw(); };
+  syncBtns();
   const drawVoiceBar = () => {
     const bar = $('#voiceBar');
     bar.hidden = !voiceMode;
@@ -695,6 +707,7 @@ function renderSong(id, params) {
   };
   drawPlayer();
   $('#recBtn').onclick = () => recordingsSheet(s);
+  $('#songBody').addEventListener('change', e => { if (e.target.id === 'saxType') { P.sax = e.target.value; save(); draw(); } });
   $('#songBody').addEventListener('click', async e => {
     const n = e.target.closest('[data-note]');
     if (n) { noteSheet(+n.dataset.note, s.body, editBody); return; }
@@ -835,6 +848,122 @@ function chordNames(chord) {
   });
   if (chord.hasBass) names[chord.bassPc] = Notes.name(chord.bassLetter, chord.bassAcc, fr);
   return names;
+}
+
+
+// ======================= Saxophone =======================
+// Le saxo joue une note à la fois : on montre le doigté de chaque note de l'accord (arpège).
+const SAXES = {
+  alto: { name: 'Saxo alto (Mi♭)', t: 9 }, tenor: { name: 'Saxo ténor (Si♭)', t: 2 },
+  soprano: { name: 'Saxo soprano (Si♭)', t: 2 }, baryton: { name: 'Saxo baryton (Mi♭)', t: 9 },
+};
+const SAX_LOW = {
+  58: 'L1 L2 L3 R1 R2 R3 Bb', 59: 'L1 L2 L3 R1 R2 R3 B', 60: 'L1 L2 L3 R1 R2 R3 C', 61: 'L1 L2 L3 R1 R2 R3 Cs',
+  62: 'L1 L2 L3 R1 R2 R3', 63: 'L1 L2 L3 R1 R2 R3 Eb', 64: 'L1 L2 L3 R1 R2', 65: 'L1 L2 L3 R1', 66: 'L1 L2 L3 R2',
+  67: 'L1 L2 L3', 68: 'L1 L2 L3 Gs', 69: 'L1 L2', 70: 'L1 Bis', 71: 'L1', 72: 'L2', 73: '',
+  86: 'oct Dp', 87: 'oct Dp Ebp', 88: 'oct Dp Ebp Es', 89: 'oct Dp Ebp Fp Es',
+};
+function saxKeys(m) {
+  if (SAX_LOW[m] !== undefined) return new Set(SAX_LOW[m].split(' ').filter(Boolean));
+  if (m >= 74 && m <= 85) return new Set(('oct ' + SAX_LOW[m - 12]).trim().split(' '));
+  return null;
+}
+function saxSvg(m) {
+  const k = saxKeys(m) || new Set();
+  const f = id => k.has(id) ? 'var(--chord)' : 'none';
+  const st = 'stroke="var(--muted)" stroke-width="1.6"';
+  const circ = (id, cx, cy, r) => `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${f(id)}" ${st}/>`;
+  const pill = (id, x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${Math.min(w, h) / 2}" fill="${f(id)}" ${st}/>`;
+  return `<svg class="sax" viewBox="0 0 70 200" role="img">
+    ${pill('oct', 6, 12, 16, 8)}
+    ${pill('Dp', 6, 32, 8, 14)}${pill('Ebp', 6, 49, 8, 14)}${pill('Fp', 6, 66, 8, 14)}
+    ${circ('L1', 38, 34, 9)}${circ('Bis', 38, 49, 3.5)}${circ('L2', 38, 63, 9)}${circ('L3', 38, 88, 9)}
+    ${pill('Gs', 52, 96, 12, 7)}${pill('Cs', 52, 106, 12, 7)}${pill('B', 52, 116, 12, 7)}${pill('Bb', 52, 126, 12, 7)}
+    <line x1="26" y1="106" x2="48" y2="106" stroke="var(--line)" stroke-width="2"/>
+    ${pill('Es', 56, 40, 8, 16)}
+    ${circ('R1', 38, 124, 9)}${circ('R2', 38, 149, 9)}${circ('R3', 38, 174, 9)}
+    ${pill('Eb', 52, 182, 12, 7)}${pill('C', 52, 191, 12, 7)}
+  </svg>`;
+}
+// Transposition par intervalle (sixte majeure ou seconde majeure) : Mi → Do♯ et non Ré♭
+function saxTranspose(chord, t) {
+  const steps = t === 9 ? 5 : 1;
+  const one = (letter, pc) => {
+    const l = (letter + steps) % 7;
+    let a = Notes.mod12(pc + t - Notes.NATURAL[l]); if (a > 6) a -= 12;
+    return Math.abs(a) <= 1 ? [l, a] : Notes.spell(pc + t, P.accMode);
+  };
+  const [l, a] = one(chord.letter, chord.rootPc);
+  const [bl, ba] = chord.hasBass ? one(chord.bassLetter, chord.bassPc) : [-1, 0];
+  return new Chord(l, a, chord.quality, bl, ba);
+}
+/** Notes écrites (midi) pour le saxo et leurs noms, à partir de l'accord joué au piano. */
+function saxChord(chord) {
+  const sx = SAXES[P.sax] || SAXES.alto;
+  const w = saxTranspose(chord, sx.t);
+  let tones = ChordDictionary.tones(w);
+  if (tones.length > 4) tones = tones.filter(t => !/^5$/.test(t.degree)).slice(0, 4);
+  let root = 62 + Notes.mod12(w.rootPc - 62);
+  const names = chordNames(w);
+  const notes = tones.map(t => { let m = root + t.semi; while (m > 89) m -= 12; return { m, name: names[Notes.mod12(m)] || t.name(P.frenchNotes) }; });
+  return { written: w, notes, sx };
+}
+function saxRowHtml(chord) {
+  const r = saxChord(chord);
+  return `<div class="saxchord"><div class="sxname"><b>${esc(chord.display())}</b> <span class="hint">→ écrit</span> <b class="w">${esc(r.written.display())}</b></div>
+    <div class="sxnotes">${r.notes.map(n => `<figure>${saxSvg(n.m)}<figcaption>${esc(n.name)}</figcaption></figure>`).join('')}</div></div>`;
+}
+
+
+// ======================= Partager un morceau =======================
+async function packSong(text) {
+  const data = new TextEncoder().encode(text);
+  if (!('CompressionStream' in window)) return 'd=' + encodeURIComponent(JSON.stringify({ text }));
+  const buf = await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer();
+  let bin = ''; new Uint8Array(buf).forEach(b => { bin += String.fromCharCode(b); });
+  return 'z=' + btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function unpackSong(z) {
+  const b64 = z.replace(/-/g, '+').replace(/_/g, '/');
+  const bin = atob(b64 + '==='.slice((b64.length + 3) % 4));
+  const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+  const out = await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+  return new TextDecoder().decode(out);
+}
+const fileNameOf = s => ((s.artist ? s.artist + ' - ' : '') + s.title).replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim() + '.cho';
+function shareSheet(s) {
+  const text = DB.songs[s.id];
+  openSheet(`<h2>Partager le morceau</h2>
+    <p class="hint">« ${esc(s.title)} » avec ses accords, ses remarques, ses repères de chanteurs et ses liens d'écoute
+      (les enregistrements restent sur cet appareil).</p>
+    <div class="share-opts">
+      <div class="box"><h3>Lien d'import</h3>
+        <p class="hint">La personne clique sur le lien : le morceau s'ouvre dans son Pupitre, prêt à enregistrer.</p>
+        <button class="btn primary" id="shLink">Copier le lien</button></div>
+      <div class="box"><h3>Fichier .cho</h3>
+        <p class="hint">À envoyer par mail ou messagerie. Il s'importe sur PC (Ajouter › Fichiers) comme sur l'appli Android.</p>
+        <button class="btn" id="shFile">Envoyer le fichier…</button> <button class="btn" id="shDl">Télécharger</button></div>
+    </div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px"><button class="btn" id="shClose2" style="flex:none">Fermer</button></div>`, el => {
+    $('#shClose2', el).onclick = closeSheet;
+    $('#shLink', el).onclick = async () => {
+      const url = location.origin + location.pathname + '#/import?' + await packSong(text);
+      try { await navigator.clipboard.writeText(url); toast('Lien copié : collez-le dans un mail ou un message'); }
+      catch (e) { prompt('Copiez ce lien :', url); }
+    };
+    const file = () => new File([text], fileNameOf(s), { type: 'text/plain' });
+    const download = () => {
+      const a = document.createElement('a'); a.href = URL.createObjectURL(file()); a.download = fileNameOf(s);
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
+    $('#shDl', el).onclick = download;
+    $('#shFile', el).onclick = async () => {
+      const f = file();
+      if (navigator.canShare && navigator.canShare({ files: [f] })) {
+        try { await navigator.share({ files: [f], title: s.title }); } catch (e) { /* annulé */ }
+      } else { download(); toast('Fichier téléchargé : joignez-le à votre message'); }
+    };
+  });
 }
 
 // ======================= Notes =======================
@@ -1157,6 +1286,8 @@ function chordSheet(chord, sugg) {
       <span class="hint" id="hands"></span></div>
     <p>${esc(info.explanation)}</p>${bassTxt ? `<p>${esc(bassTxt)}</p>` : ''}
     ${ideas}
+    ${P.saxOn ? `<h3>🎷 ${esc((SAXES[P.sax] || SAXES.alto).name)}</h3><div class="saxpanel in-sheet">${saxRowHtml(chord)}</div>
+      <p class="hint">Une note à la fois : jouez ces notes en arpège, ou choisissez-en une qui complète le piano (la tierce ou la septième sonnent bien).</p>` : ''}
     <div class="row" style="justify-content:flex-end"><button class="btn primary" id="shClose" style="flex:none">Fermer</button></div>`,
   el => {
     draw(el);
@@ -1391,11 +1522,18 @@ function claudeSheet(s) {
 }
 
 function renderImport(params) {
+  if (params.get('z')) {
+    unpackSong(params.get('z')).then(text => renderImport(new URLSearchParams({ d: JSON.stringify({ text }) })))
+      .catch(() => { toast('Lien de partage abîmé : demandez à la personne de le renvoyer'); renderImport(new URLSearchParams()); });
+    return;
+  }
   let pre = { title: '', artist: '', key: '', text: '' };
+  let extra = { tempo: '', tags: [], icon: '', listen: '' };
   if (params.get('d')) { try { pre = Object.assign(pre, JSON.parse(params.get('d'))); } catch (e) { /* ignoré */ } }
   if (/\{\s*(title|t)\s*:/.test(pre.text)) {
     const p = SongFormat.parse('', pre.text);
     pre = { title: pre.title || p.title, artist: pre.artist || p.artist, key: pre.key || p.key, text: p.body };
+    extra = { tempo: p.tempo, tags: p.tags, icon: p.icon, listen: p.listen };
   }
   const sites = DEFAULT_SITES.concat(DB.sites);
   app.innerHTML = `
@@ -1460,7 +1598,8 @@ function renderImport(params) {
     if (!raw.value.trim()) { toast('Collez d\'abord un morceau'); return; }
     const id = putSong({
       id: '', title: $('#fTitle').value.trim() || 'Sans titre', artist: $('#fArtist').value.trim(),
-      key: $('#fKey').value.trim(), tempo: '', tags: [], icon: '', body: ChordImport.toChordPro(raw.value),
+      key: $('#fKey').value.trim(), tempo: extra.tempo, tags: extra.tags, icon: extra.icon, listen: extra.listen,
+      body: ChordImport.toChordPro(raw.value),
     });
     location.replace('#/song/' + encodeURIComponent(id));
   };

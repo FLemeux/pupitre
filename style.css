@@ -359,3 +359,24 @@ kbd { font-family: inherit; font-size: .85em; border: 1px solid var(--line); bor
 .mood i { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
 .sheet h4 { margin: 16px 0 6px; font-family: var(--display); font-weight: 600; font-size: 1.25rem; }
 @media (max-width: 600px) { .crow { grid-template-columns: 1fr auto auto; } .crow .sw { grid-column: 1 / -1; } }
+
+/* ---------- saxophone ---------- */
+.saxpanel { margin: 4px 0 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.saxpanel.in-sheet { padding: 8px 10px; }
+.sxhead { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.sxhead select { font: inherit; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--bg); color: var(--text); }
+.sxhead .hint { flex: 1; min-width: 240px; font-size: .85rem; }
+.sxlist { display: flex; flex-wrap: wrap; gap: 10px 22px; }
+.saxchord { display: flex; flex-direction: column; gap: 4px; }
+.sxname { font-size: .95rem; }
+.sxname b { color: var(--chord); }
+.sxname .w { color: var(--text); }
+.sxnotes { display: flex; gap: 10px; }
+.sxnotes figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.sxnotes figcaption { font-size: .8rem; font-weight: 600; }
+svg.sax { width: 42px; height: 120px; }
+.in-sheet svg.sax { width: 58px; height: 166px; }
+.song.fit .saxpanel { display: none; }
+.share-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
+@media (max-width: 600px) { .share-opts { grid-template-columns: 1fr; } }
+@media print { .saxpanel { break-inside: avoid; } }

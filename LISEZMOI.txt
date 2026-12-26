@@ -33,3 +33,6 @@ Nouveautés (décembre 2026)
   Une « réparation rapide, sans Claude » est aussi proposée.
 - Import : les sites s'ouvrent toujours dans le même onglet, et le favori « → Pupitre » renvoie dans l'onglet
   Pupitre déjà ouvert. IMPORTANT : supprimez l'ancien favori « → Pupitre » et faites glisser le nouveau.
+- Bouton 🎷 (barre du bas) : doigtés au saxophone (alto, ténor, soprano, baryton) des notes de chaque accord,
+  en notes écrites pour le saxo. Aussi dans la fiche d'un accord.
+- Menu ⋮ › Partager le morceau : lien d'import (s'ouvre dans le Pupitre de la personne) ou fichier .cho.
