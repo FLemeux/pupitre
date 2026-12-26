@@ -380,3 +380,6 @@ svg.sax { width: 42px; height: 120px; }
 .share-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px; }
 @media (max-width: 600px) { .share-opts { grid-template-columns: 1fr; } }
 @media print { .saxpanel { break-inside: avoid; } }
+.paste-box { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.ios-sc summary { cursor: pointer; }
+.ios-sc .steps .btn { padding: 4px 10px; }

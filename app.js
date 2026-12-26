@@ -1391,6 +1391,10 @@ function bookmarkletHref() {
   return 'javascript:' + encodeURIComponent(code);
 }
 
+// Code pour le raccourci iPad « → Pupitre » (action « Exécuter du JavaScript sur la page web »)
+const SHORTCUT_JS = `var r=${EXTRACT_SRC.replace(/\n/g, '')};completion('PUPITRE:'+r);`;
+const IS_IOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+
 function countChords(lines) { return lines.reduce((a, l) => a + (l.units ? l.units.filter(u => u.chord !== null).length : 0), 0); }
 function previewHtml(lines) {
   return lines.map(l => {
@@ -1552,6 +1556,19 @@ function renderImport(params) {
         le morceau s'ouvre ici, prêt à enregistrer. Sur les autres sites, sélectionnez d'abord le texte du morceau.<br>
         Sans favori : copiez le texte du morceau sur le site et collez-le ci-dessous.</p>
     </div>`}
+    ${pre.text ? '' : `<div class="paste-box">
+      <button class="btn primary" id="pasteBtn">📋 Coller le morceau copié</button>
+      <span class="hint">Copiez le morceau sur le site (ou avec le raccourci iPad), puis touchez ce bouton.</span></div>
+    <details class="box ios-sc" ${IS_IOS ? 'open' : ''}><summary><b>Sur iPad / iPhone : le raccourci « → Pupitre »</b> (plus besoin de sélectionner le texte)</summary>
+      <ol class="steps">
+        <li>Touchez <button class="btn" id="scCopy">Copier le code du raccourci</button></li>
+        <li>Ouvrez l'app <b>Raccourcis</b> › <b>+</b> › nommez-le <b>→ Pupitre</b>. Touchez <b>ⓘ</b> (ou le nom en haut) › activez
+          <b>« Afficher dans la feuille de partage »</b>, et choisissez « Pages web Safari » comme seul type reçu.</li>
+        <li>Ajoutez l'action <b>« Exécuter du JavaScript sur la page web »</b> : effacez le texte proposé, puis collez le code.</li>
+        <li>Ajoutez l'action <b>« Copier dans le presse-papiers »</b>. C'est fini.</li>
+      </ol>
+      <p class="hint">Ensuite, sur la page d'un morceau dans Safari : <b>Partager › → Pupitre</b>, puis ouvrez Pupitre › Ajouter › <b>📋 Coller le morceau copié</b>.</p>
+    </details>`}
     <div class="row"><label>Titre<input id="fTitle" value="${esc(pre.title)}"></label>
       <label>Artiste<input id="fArtist" value="${esc(pre.artist)}"></label>
       <label style="max-width:140px">Tonalité<input id="fKey" value="${esc(pre.key)}"></label></div>
@@ -1575,6 +1592,32 @@ function renderImport(params) {
   $('#tabText').onclick = () => showPrev(false);
   $('#tabPrev').onclick = () => showPrev(true);
   showPrev(!!pre.text);
+  const fillFrom = txt => {
+    txt = (txt || '').trim();
+    if (!txt) { toast('Le presse-papiers est vide : copiez d\'abord le morceau'); return; }
+    if (txt.startsWith('PUPITRE:')) {
+      try {
+        const r = JSON.parse(txt.slice(8));
+        if (!r.text) { toast('Aucun morceau trouvé sur cette page : sélectionnez le texte avant de lancer le raccourci'); return; }
+        $('#fTitle').value = r.title || ''; $('#fArtist').value = r.artist || ''; $('#fKey').value = r.key || '';
+        txt = r.text;
+      } catch (e) { /* texte brut */ }
+    }
+    raw.value = txt; showPrev(true);
+    toast('Morceau collé : vérifiez le titre puis Enregistrer');
+  };
+  if ($('#pasteBtn')) $('#pasteBtn').onclick = async () => {
+    try { fillFrom(await navigator.clipboard.readText()); }
+    catch (e) { raw.focus(); toast('Touchez la case de texte puis « Coller »'); }
+  };
+  raw.addEventListener('paste', e => {
+    const t = (e.clipboardData && e.clipboardData.getData('text')) || '';
+    if (t.startsWith('PUPITRE:')) { e.preventDefault(); fillFrom(t); }
+  });
+  if ($('#scCopy')) $('#scCopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(SHORTCUT_JS); toast('Code copié : collez-le dans l\'app Raccourcis'); }
+    catch (e) { prompt('Copiez ce code :', SHORTCUT_JS); }
+  };
   const bm = $('#bm');
   if (bm) {
     bm.href = bookmarkletHref();
